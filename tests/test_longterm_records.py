@@ -941,3 +941,64 @@ def test_what_is_alike_is_the_same_after_a_checkpoint_and_costs_nothing_unasked(
             like_brain(**refused)
     with pytest.raises(ValueError, match="longterm_distinct"):
         turns_brain(longterm_alike=0.5)
+
+
+# -- what was told before a record, in the brain's own voice
+
+
+HE, SHE, FULL, OWN = 6, 7, 24, 25  # after men 0-2 and women 3-5; verbs 8-10, things 11-18, families 19-21
+
+
+def told_brain(**settings):
+    return cd.Brain.compose(OWN + FULL, 4, modules=(32,), seed=0, backend="cpu", message=140,
+                            longterm=400, longterm_turn=FULL, longterm_distinct=0.05,
+                            longterm_match=0.4, longterm_best=True, longterm_rest=True,
+                            longterm_own=OWN, **settings)
+
+
+def tell_after(b, before, *said):
+    b.reset()
+    for on in (*said, *(OWN + w for w in before), FULL, 23):
+        b.act(moment_of(OWN + FULL, on), greedy=True)
+
+
+def test_he_and_she_are_found_by_the_name_told_before():
+    right = {}
+    for told in (0.0, 0.9):
+        b = told_brain(longterm_told=told)
+        rng = np.random.default_rng(0)
+        for name in range(6):  # each is spoken of by name first
+            tell_after(b, (), name, 22)
+        for _ in range(60):  # of one person each: who is a "he" is nowhere said
+            name = int(rng.integers(6))
+            tell_after(b, (name,), SHE if name > 2 else HE, 8 + int(rng.integers(3)),
+                       11 + int(rng.integers(8)))
+        first = b.longterm.stores[0].count
+        for i, (man, woman) in enumerate(((0, 4), (1, 5), (2, 3))):  # then of two at once
+            tell_after(b, (man, woman, 19 + i), HE, 8 + i, 11 + i)
+            tell_after(b, (man, woman, 19 + i), SHE, 8 + i, 14 + i)
+        right[told] = 0
+        for i, (man, woman) in enumerate(((0, 4), (1, 5), (2, 3))):
+            for at, name in enumerate((man, woman)):
+                b.reset()
+                for on in (name, 19 + i, 8 + i, FULL):
+                    b.act(moment_of(OWN + FULL, on), greedy=True)
+                b.stimulus(np.zeros((1, OWN + FULL)))
+                right[told] += int(b.longterm.read_slots[0, 0]) == first + 2 * i + at
+    assert right[0.9] == 6 > right[0.0]
+
+
+def test_what_was_told_before_survives_a_checkpoint_and_is_opt_in(tmp_path):
+    first = told_brain(longterm_told=0.9)
+    tell_after(first, (0, 19), HE, 8, 11)
+    second = cd.Brain.load(first.save(tmp_path / "told.npz"))
+    assert second.longterm.voiced == first.longterm.voiced != {}
+    assert second.describe()["genes"]["longterm_told"] == 0.9
+    plain = told_brain()
+    tell_after(plain, (0, 19), HE, 8, 11)
+    assert "told" not in plain.longterm.to_dict() and not plain.longterm.voiced
+    for refused in (1.0, -0.1):
+        with pytest.raises(ValueError, match="longterm_told"):
+            told_brain(longterm_told=refused)
+    with pytest.raises(ValueError, match="longterm_own"):
+        turns_brain(longterm_distinct=0.1, longterm_told=0.5)

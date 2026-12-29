@@ -1344,9 +1344,21 @@ class LongTermRecords:
     entry itself counts in full, so the same word wins. In a chain with ``own`` an entry whose kin
     (at least ``MEANT`` alike) the first record holds is no longer open. Nothing is stored beside
     the records: the likeness is read from what they hold, anew at the first read after a write,
-    which takes a second or two over thousands of statements; a caller that tells many in a row
-    sets ``alike`` to 0 meanwhile. It tells what is said of the same things, not what is true of
-    them: opposites are alike, too.
+    which takes a second or two over thousands of statements. It tells what is said of the same
+    things, not what is true of them: opposites are alike, too.
+
+    **What was told before (``told=share``, with ``own``).** "He" and "she" name nobody: who is
+    meant stands in a sentence before. A brain that goes on hearing that sentence in its own voice
+    while it is told the next one holds both in one record. An entry of the cue that a record holds
+    only so, in the brain's own voice, counts by ``share``; a word the record tells itself wins.
+    Where two were spoken of, the records say who fits: a word that is common in statements with
+    something told before them, yet comes rarer after this entry than by chance (``SURE`` standard
+    deviations, at least ``COMMON`` expected), does not suit it, and what was told before counts
+    ``ODD`` times as much in a statement with such a word. After a man's name few statements say
+    "she". Nothing names the words or the names; it takes tens of stories to tell.
+
+    ``weighing`` False leaves out ``alike`` and ``told``, for a caller that tells many statements
+    in a row and needs no answer meanwhile.
     """
 
     # the store's settings that the brain does not name: the library store's founders, a first
@@ -1375,6 +1387,11 @@ class LongTermRecords:
     KIN: ClassVar[int] = 8
     NEAR: ClassVar[float] = 0.45
     MEANT: ClassVar[float] = 0.45
+    # with ``told``: how surely a word is rarer than by chance after an entry, how often it must
+    # be expected there, and what the entry then counts in a statement with that word
+    SURE: ClassVar[float] = 1.5
+    COMMON: ClassVar[float] = 3.0
+    ODD: ClassVar[float] = 0.5
 
     def __init__(
         self,
@@ -1402,6 +1419,7 @@ class LongTermRecords:
         own: int | None = None,
         asked: bool = False,
         alike: float = 0.0,
+        told: float = 0.0,
     ) -> None:
         if strength and not fade:
             raise ValueError("longterm_strength reads the records' fade: it needs longterm_fade")
@@ -1433,6 +1451,12 @@ class LongTermRecords:
         if alike and (distinct is None or attention is not None or strength):
             raise ValueError("longterm_alike compares what longterm_distinct reads by: it needs "
                              "longterm_distinct, without longterm_attention or longterm_strength")
+        if not 0.0 <= float(told) < 1.0:
+            raise ValueError("longterm_told is what a word told before counts beside a word of the "
+                             "record: it lies in [0, 1)")
+        if told and (own is None or attention is not None or strength):
+            raise ValueError("longterm_told reads what the brain repeats in its own voice: it "
+                             "needs longterm_own, without longterm_attention or longterm_strength")
         if own is not None and not rest:
             raise ValueError("longterm_own keeps the brain's own words out of the first read of a "
                              "chain: it needs longterm_rest")
@@ -1442,7 +1466,12 @@ class LongTermRecords:
         self.distinct = None if distinct is None else float(distinct)
         self.best, self.rest = bool(best), bool(rest)
         self.asked = bool(asked)
-        self.alike = float(alike)
+        self.alike, self.told = float(alike), float(told)
+        self.weighing = True  # with ``alike`` or ``told``: whether reads weigh them
+        # with ``told``: the entry of a heard one in the brain's own voice, and the statements of
+        # each stream that hold such entries, with what does not suit each
+        self.voiced: dict[int, int] = {}
+        self._before: dict[int, tuple[Any, list[Any], dict[int, np.ndarray]]] = {}
         self._beside: dict[int, _Beside] = {}  # each stream's entries side by side (``kin``)
         self.counting = True  # with ``asked``: whether a question heard now is counted
         self.own = None if own is None else int(own)
@@ -1943,8 +1972,9 @@ class LongTermRecords:
         weight = weight * (weight >= self.distinct * weight.max() - 1e-12)
         kept = np.flatnonzero(weight)
         postings = self._postings[row]
-        if self.alike:
-            held_by = [self._meant(row, int(cue[i])) for i in kept]
+        if self.weighing and (self.alike or self.told):
+            fits = self._fits(row, cue[kept]) if self.told else np.ones(n)
+            held_by = [self._meant(row, int(cue[i]), fits) for i in kept]
             parts = [slots for slots, _ in held_by]
             shares = np.concatenate([weight[i] * share for i, (_, share) in
                                      zip(kept, held_by, strict=True)])
@@ -1981,24 +2011,78 @@ class LongTermRecords:
             beside = self._beside[row] = _Beside(list(told), self.entries, store.writes)
         return beside.kin(entry, self.KIN, self.NEAR)
 
-    def _meant(self, row: int, entry: int) -> tuple[np.ndarray, np.ndarray]:
-        """The records that hold ``entry`` or one of its kin, and what it counts in each."""
+    def _meant(self, row: int, entry: int, fits: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The records that hold ``entry``, had it told before or hold one of its kin, and what it
+        counts in each; ``fits`` what the told counts in each record."""
         postings = self._postings[row]
         out = [np.asarray(postings.get(entry, ()), dtype=np.int64)]
         shares = [np.ones(len(out[0]))]
-        near, likeness = self.kin(row, entry)
+        if self.told and (before := postings.get(self.voiced.get(entry, -1))):
+            slots = np.asarray(before, dtype=np.int64)
+            out.append(slots)
+            shares.append(self.told * fits[slots])
+        near, likeness = self.kin(row, entry) if self.alike else (np.zeros(0), np.zeros(0))
         for other, share in zip(near.tolist(), likeness.tolist(), strict=True):
             slots = np.asarray(postings.get(other, ()), dtype=np.int64)
             out.append(slots)
             shares.append(np.full(len(slots), self.alike * share))
-        # the most that a record says for it: the word itself comes first, then its nearest
+        # the most that a record says for it: the word itself comes first, then
+        # what was told before, then its nearest
         slots, first = np.unique(np.concatenate(out), return_index=True)
         return slots, np.concatenate(shares)[first]
 
-    def _answered(self, row: int, question: np.ndarray, held: np.ndarray) -> np.ndarray:
-        """Which entries of the question ``held`` holds, themselves or as what is meant."""
+    def _fits(self, row: int, cue: np.ndarray) -> np.ndarray:
+        """What the cue's entries count in each record that had them told before: ``ODD`` where the
+        record holds a word that does not suit one of them, else 1."""
+        postings, members = self._postings[row], self._members[row]
+        out = np.ones(self.stores[row].count)
+        for entry in cue.tolist():
+            before = postings.get(self.voiced.get(entry, -1))
+            if before:
+                odd = self._unsuited(row, self.voiced[entry])
+                if odd.any():
+                    # a record that says the word itself needs nothing told before
+                    for slot in set(before).difference(postings.get(entry, ())):
+                        if odd[members[slot]].any():
+                            out[slot] = self.ODD
+        return out
+
+    def _unsuited(self, row: int, voiced: int) -> np.ndarray:
+        """Which entries come rarer than by chance in the statements that had this one told
+        before."""
+        state = (self.stores[row].writes, len(self.voiced))
+        if self._before.get(row, (None,))[0] != state:
+            postings, members, told = self._postings[row], self._members[row], {}
+            voices = set(self.voiced.values())
+            for slot in sorted({s for e in voices for s in postings.get(e, ())}):
+                held = members[slot].tolist()
+                said = tuple(e for e in held if e not in self.own_entries)
+                own = {self.voiced.get(e) for e in said}
+                before = frozenset(e for e in held if e in voices and e not in own)
+                told[said, before] = None
+            self._before[row] = (
+                state, [(np.array(s, dtype=np.int64), t) for s, t in told if t], {})
+        _, statements, known = self._before[row]
+        if voiced not in known:
+            every, after, times = np.zeros(self.entries), np.zeros(self.entries), 0
+            for said, before in statements:
+                every[said] += 1.0
+                if voiced in before:
+                    after[said] += 1.0
+                    times += 1
+            expected = times * every / max(len(statements), 1)
+            known[voiced] = (expected >= self.COMMON) & (
+                expected - after >= self.SURE * np.sqrt(expected))
+        return known[voiced]
+
+    def _answered(self, row: int, question: np.ndarray, first: int) -> np.ndarray:
+        """Which entries of the question the record ``first`` holds, themselves, told before or as
+        what is meant."""
+        held = self._members[row][first]
         out = np.isin(question, held)
-        if self.alike:
+        if self.weighing and self.told:
+            out |= np.isin([self.voiced.get(e, -1) for e in question.tolist()], held)
+        if self.weighing and self.alike:
             for i in np.flatnonzero(~out):
                 near, likeness = self.kin(row, int(question[i]))
                 out[i] = bool(np.isin(near[likeness >= self.MEANT], held).any())
@@ -2032,7 +2116,7 @@ class LongTermRecords:
         held = held[~np.isin(held, list(self.own_entries))]
         weight = self.weights(row, question)
         rest = question[(weight >= self.distinct * weight.max()) 
-                        & ~self._answered(row, question, held)]
+                        & ~self._answered(row, question, first)]
         told = held[~np.isin(held, question)]
         # a name leads on, a mark or a little word that many records hold does not
         told = told[self.weights(row, told) >= self.NAMING * self.weights(row, held).mean()]
@@ -2121,6 +2205,11 @@ class LongTermRecords:
                     heard = self.entry(codes[row])
                     if self.own is not None and not x[row, : self.own].any():
                         self.own_entries.add(heard)
+                    elif self.told and heard not in self.voiced:
+                        voice = np.zeros((1, x.shape[1]))
+                        voice[0, self.own:] = x[row, : x.shape[1] - self.own]
+                        if voice.any():
+                            self.voiced[heard] = self.entry(self.message.code(voice)[0])
                     self._wsets[row].add(heard)
                     if self.attention is not None:
                         self._wlists[row].append(heard)
@@ -2331,6 +2420,7 @@ class LongTermRecords:
         out._asked = [held.copy() for held in self._asked]
         out.linked = dict(self.linked)
         out.asked_in, out.own_entries = dict(self.asked_in), set(self.own_entries)
+        out.voiced, out.weighing = dict(self.voiced), self.weighing
         out._entries, out._codes = dict(self._entries), list(self._codes)
         return out
 
@@ -2365,6 +2455,8 @@ class LongTermRecords:
             out["asked"] = True
         if self.alike:
             out["alike"] = self.alike
+        if self.told:
+            out["told"] = self.told
         if self.attention is not None:
             out["attention"] = self.attention
         if self.motor:
@@ -2395,6 +2487,8 @@ class LongTermRecords:
                        cue_entries=np.array(cue, dtype=np.int64).reshape(-1, 2))
         if self.own is not None:
             out["own_entries"] = np.array(sorted(self.own_entries), dtype=np.int64)
+        if self.told:
+            out["voiced"] = np.array(sorted(self.voiced.items()), dtype=np.int64).reshape(-1, 2)
         if self.attended is not None:
             # the windows and questions in the order heard, as (stream, entry) rows in order,
             # and the heads' maps
@@ -2533,6 +2627,12 @@ class LongTermRecords:
             if own.ndim != 1 or (len(own) and (own.min() < 0 or own.max() >= self.entries)):
                 raise ValueError("invalid saved long-term records: the brain's own entries")
             self.own_entries = set(own.tolist())
+        if self.told:
+            voiced = np.asarray(arrays.get("voiced", [-1]))
+            if voiced.ndim != 2 or voiced.shape[1] != 2 or (
+                    len(voiced) and (voiced.min() < 0 or voiced.max() >= self.entries)):
+                raise ValueError("invalid saved long-term records: the entries in its own voice")
+            self.voiced = dict(voiced.tolist())
         self._said = [{} for _ in self.stores]
         self._wlists = [[] for _ in since]
         self._asked = [np.zeros(0, dtype=np.int64) for _ in since]

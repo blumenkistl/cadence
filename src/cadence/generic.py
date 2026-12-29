@@ -180,7 +180,7 @@ FEATURES = frozenset(
      "recall_key_norm", "learning_credit", "learning_surprise_slots", "returns", "map_read",
      "recall_importance", "recall_sense", "recall_cache", "bound_learned_code",
      "bound_question", "paid_keys", "memory_trust", "own_voice",
-     "asked", "alike"}
+     "asked", "alike", "told"}
 )
 # A memory's group in BRAIN_FORMAT and the prefix the reader validates its arrays under; the
 # episodic memory's arrays are the context store's and the stream's (``_flat_layout``).
@@ -1127,6 +1127,8 @@ _LONGTERM_FOUNDERS: dict[str, Any] = {
     "asked": False,
     # what an entry of like use counts for one that a record lacks; 0 reads the same words only
     "alike": 0.0,
+    # what an entry counts that a record holds only as told before it, in the brain's own voice
+    "told": 0.0,
 }
 # The sizes of the address of pairs where ``longterm_pairs`` builds one, constants: the one point
 # a brain was read at (benchmarks/memory_scale, the fifth declaration, #310).
@@ -1202,6 +1204,13 @@ def _longterm_genes(longterm: Any, genes: Mapping[str, Any]) -> dict[str, Any]:
                          or out["strength"]):
         raise ValueError("longterm_alike compares what longterm_distinct reads by: it needs "
                          "longterm_distinct, without longterm_attention or longterm_strength")
+    out["told"] = real("longterm_told", out["told"], low=0)
+    if out["told"] >= 1:
+        raise ValueError("longterm_told is what a word told before counts beside a word of the "
+                         "record: it lies in [0, 1)")
+    if out["told"] and (out["own"] is None or out["attention"] is not None or out["strength"]):
+        raise ValueError("longterm_told reads what the brain repeats in its own voice: it needs "
+                         "longterm_own, without longterm_attention or longterm_strength")
     if out["own"] is not None:
         out["own"] = _count("longterm_own", out["own"], low=1)
         if not out["rest"]:
@@ -2413,6 +2422,8 @@ def _saved_features(saved: Mapping[str, Any]) -> list[str]:
         out.append("asked")
     if isinstance(records, dict) and records.get("alike"):
         out.append("alike")
+    if isinstance(records, dict) and records.get("told"):
+        out.append("told")
     if isinstance(recalled, dict) and bool(recalled.get("strength")):
         out.append("recall_strength")
     if isinstance(recalled, dict) and bool(recalled.get("key_norm")):
@@ -3667,7 +3678,7 @@ class Brain:
                 fade=kept_records["fade"], attention=kept_records["attention"],
                 motor=kept_records["motor"], strength=kept_records["strength"],
                 own=kept_records["own"], asked=kept_records["asked"],
-                alike=kept_records["alike"],
+                alike=kept_records["alike"], told=kept_records["told"],
             )
         # The index memory of the stream's moments. Populations named ``recall`` and ``next``
         # without ``recall=True`` are ordinary ones: an instrument may name and drive its own.
@@ -5034,6 +5045,8 @@ class Brain:
                 genes["longterm_asked"] = True
             if kept.alike:
                 genes["longterm_alike"] = kept.alike
+            if kept.told:
+                genes["longterm_told"] = kept.told
             if kept.attention is not None:
                 genes["longterm_attention"] = kept.attention
             if kept.motor:
@@ -9288,6 +9301,8 @@ class Brain:
             features.append("asked")
         if self.longterm is not None and self.longterm.alike:
             features.append("alike")
+        if self.longterm is not None and self.longterm.told:
+            features.append("told")
         if self.longterm is not None and (
                 self.longterm.attention is not None or self.longterm.motor):
             features.append("heads")
