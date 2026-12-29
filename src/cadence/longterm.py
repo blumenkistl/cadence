@@ -1357,8 +1357,15 @@ class LongTermRecords:
     ``ODD`` times as much in a statement with such a word. After a man's name few statements say
     "she". Nothing names the words or the names; it takes tens of stories to tell.
 
-    ``weighing`` False leaves out ``alike`` and ``told``, for a caller that tells many statements
-    in a row and needs no answer meanwhile.
+    **What is not said yet (``unsaid``, with ``told``).** A statement said in another order is in no
+    record: after "in 1947 died" the record that goes on says "in" again. Where the question's
+    window also holds words in the brain's own voice, as it repeats all it has said so far, the
+    read stays in the statement that holds the most of the question and takes the word after the
+    latest it said, or, where that is said already, the first one not said. Which word begins and
+    where the order turns is for the synapses to learn; the names come from the record.
+
+    ``weighing`` False leaves out ``alike``, ``told`` and ``unsaid``, for a caller that tells many
+    statements in a row and needs no answer meanwhile.
     """
 
     # the store's settings that the brain does not name: the library store's founders, a first
@@ -1420,6 +1427,7 @@ class LongTermRecords:
         asked: bool = False,
         alike: float = 0.0,
         told: float = 0.0,
+        unsaid: bool = False,
     ) -> None:
         if strength and not fade:
             raise ValueError("longterm_strength reads the records' fade: it needs longterm_fade")
@@ -1457,6 +1465,9 @@ class LongTermRecords:
         if told and (own is None or attention is not None or strength):
             raise ValueError("longterm_told reads what the brain repeats in its own voice: it "
                              "needs longterm_own, without longterm_attention or longterm_strength")
+        if unsaid and not told:
+            raise ValueError("longterm_unsaid knows a word it has said from the brain's own voice: "
+                             "it needs longterm_told")
         if own is not None and not rest:
             raise ValueError("longterm_own keeps the brain's own words out of the first read of a "
                              "chain: it needs longterm_rest")
@@ -1467,6 +1478,8 @@ class LongTermRecords:
         self.best, self.rest = bool(best), bool(rest)
         self.asked = bool(asked)
         self.alike, self.told = float(alike), float(told)
+        self.unsaid = bool(unsaid)
+        self._latest: dict[int, int] = {}  # each stream's latest word heard in its own voice
         self.weighing = True  # with ``alike`` or ``told``: whether reads weigh them
         # with ``told``: the entry of a heard one in the brain's own voice, and the statements of
         # each stream that hold such entries, with what does not suit each
@@ -2102,10 +2115,35 @@ class LongTermRecords:
         about = int(outside[int(np.argmin(np.where(weight > 0, weight, np.inf)))])
         return self._read_distinct(row, np.array([about]), exclude=slots)
 
+    def _unsaid(self, row: int, cue: np.ndarray, said: set[int]) -> int:
+        """In the statement that answers the cue, the record of the word after the latest one said;
+        where that is ``said`` already, of the first word that is not. -1 where all are."""
+        question = cue[~np.isin(cue, list(self.own_entries))]
+        first = self._read_distinct(row, question, match=self.FIRST)
+        if first < 0:
+            return -1
+        members, postings = self._members[row], self._postings[row]
+
+        def heard(slot: int) -> set[int]:
+            return set(members[slot].tolist()) - self.own_entries
+
+        statement = heard(first)
+        rarest = min(statement, key=lambda e: len(postings[e]))
+        slots = sorted((s for s in postings[rarest] if heard(s) == statement),
+                       key=lambda s: float(self.stamps[row, s]))
+        words = [self.voiced.get(self.said(row, s), -1) for s in slots]
+        left = [i for i, word in enumerate(words) if word not in said]
+        after = [i for i in left if i and words[i - 1] == self._latest.get(row)]
+        return slots[(after or left)[0]] if left else -1
+
     def _own_chain(self, row: int, cue: np.ndarray) -> list[int]:
         """Each head's record with ``own``: the answering record, then the one before it."""
         self.linked.pop(row, None)
         silent = [-1] * (self.heads - 1)
+        if self.unsaid and self.weighing:
+            repeated = np.isin(cue, list(self.voiced.values()))
+            if repeated.any():
+                return [self._unsaid(row, cue[~repeated], set(cue[repeated].tolist())), *silent]
         one = [self._read_distinct(row, cue), *silent]
         spoken = np.isin(cue, list(self.own_entries))
         question, said = cue[~spoken], cue[spoken]
@@ -2210,6 +2248,9 @@ class LongTermRecords:
                         voice[0, self.own:] = x[row, : x.shape[1] - self.own]
                         if voice.any():
                             self.voiced[heard] = self.entry(self.message.code(voice)[0])
+                    if self.unsaid and heard in self.own_entries and (
+                            heard in self.voiced.values()):
+                        self._latest[int(row)] = heard
                     self._wsets[row].add(heard)
                     if self.attention is not None:
                         self._wlists[row].append(heard)
@@ -2350,7 +2391,7 @@ class LongTermRecords:
             "_cues": [held.copy() for held in self._cues],
             "_wlists": [list(held) for held in self._wlists],
             "_asked": [held.copy() for held in self._asked],
-            "_delivered": list(self._delivered),
+            "_delivered": list(self._delivered), "_latest": dict(self._latest),
         }
 
     def resume(self, held: Mapping[str, Any]) -> None:
@@ -2421,6 +2462,7 @@ class LongTermRecords:
         out.linked = dict(self.linked)
         out.asked_in, out.own_entries = dict(self.asked_in), set(self.own_entries)
         out.voiced, out.weighing = dict(self.voiced), self.weighing
+        out._latest = dict(self._latest)
         out._entries, out._codes = dict(self._entries), list(self._codes)
         return out
 
@@ -2457,6 +2499,8 @@ class LongTermRecords:
             out["alike"] = self.alike
         if self.told:
             out["told"] = self.told
+        if self.unsaid:
+            out["unsaid"] = True
         if self.attention is not None:
             out["attention"] = self.attention
         if self.motor:
@@ -2489,6 +2533,8 @@ class LongTermRecords:
             out["own_entries"] = np.array(sorted(self.own_entries), dtype=np.int64)
         if self.told:
             out["voiced"] = np.array(sorted(self.voiced.items()), dtype=np.int64).reshape(-1, 2)
+        if self.unsaid:
+            out["latest"] = np.array(sorted(self._latest.items()), dtype=np.int64).reshape(-1, 2)
         if self.attended is not None:
             # the windows and questions in the order heard, as (stream, entry) rows in order,
             # and the heads' maps
@@ -2633,6 +2679,12 @@ class LongTermRecords:
                     len(voiced) and (voiced.min() < 0 or voiced.max() >= self.entries)):
                 raise ValueError("invalid saved long-term records: the entries in its own voice")
             self.voiced = dict(voiced.tolist())
+        if self.unsaid:
+            latest = np.asarray(arrays.get("latest", [-1]))
+            if latest.ndim != 2 or latest.shape[1] != 2 or (len(latest) and (
+                    latest.min() < 0 or latest[:, 1].max() >= self.entries)):
+                raise ValueError("invalid saved long-term records: the latest word of its own")
+            self._latest = dict(latest.tolist())
         self._said = [{} for _ in self.stores]
         self._wlists = [[] for _ in since]
         self._asked = [np.zeros(0, dtype=np.int64) for _ in since]

@@ -1002,3 +1002,27 @@ def test_what_was_told_before_survives_a_checkpoint_and_is_opt_in(tmp_path):
             told_brain(longterm_told=refused)
     with pytest.raises(ValueError, match="longterm_own"):
         turns_brain(longterm_distinct=0.1, longterm_told=0.5)
+
+
+def test_a_statement_in_another_order_goes_on_with_what_is_not_said_yet(tmp_path):
+    b = told_brain(longterm_told=0.9, longterm_unsaid=True)
+    statements = ([1, 2, 8, 9, 11], [3, 4, 8, 9, 12])  # each word told with the whole statement
+    for words in statements:
+        for i, word in enumerate(words):
+            b.reset()
+            for on in (*words, *([OWN + 19 + i] if i else []), FULL, word):
+                b.act(moment_of(OWN + FULL, on), greedy=True)
+    b = cd.Brain.load(b.save(tmp_path / "unsaid.npz"))
+    assert b.describe()["genes"]["longterm_unsaid"] is True
+    for words in statements:
+        name, family, verb, link, year = words
+        for said, due in (((link,), year), ((link, year), name), ((link, year, verb), name),
+                          ((link, year, verb, name), family), ((year, verb, name, family), link)):
+            b.reset()
+            for on in (*words, *(OWN + w for w in said), FULL):
+                b.act(moment_of(OWN + FULL, on), greedy=True)
+            b.stimulus(np.zeros((1, OWN + FULL)))
+            value = b.longterm.stores[0].values[int(b.longterm.read_slots[0, 0])]
+            assert np.flatnonzero(value).tolist() == [due]
+    with pytest.raises(ValueError, match="longterm_told"):
+        told_brain(longterm_unsaid=True)
