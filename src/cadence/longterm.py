@@ -1258,6 +1258,26 @@ class LongTermRecords:
     record before it on head 1's where there is one, so an answer is read from one region however
     many facts it takes; with one head, the region holds the answering record alone. Where the
     first record holds every such entry, the question asks one fact and the chain is that record.
+
+    **What questions hold in common (``asked=True``, with ``distinct``).** A word can be rare
+    among the records and yet stand in question after question ("what", "tell", "you"): the first
+    record that happens to hold it would then answer them all. An entry weighs at most its rarity
+    among the questions heard (turns whose value moment was silent),
+    ``log((q + ASKED) / questions holding it)``. A name keeps its weight, and so does the word of
+    a relation, which is as common among the records as among the questions. ``ASKED`` keeps the
+    first few questions from deciding. ``questions`` and ``asked_in`` are the counts; ``clear``
+    keeps them. A caller that asks one question over several turns, a word of the answer at each,
+    turns ``counting`` off but for one of them, so that the question counts once.
+
+    **An answer of several words over two facts (``own=channel``, with ``rest``).** A brain that
+    says its answer word by word hears its own last words on the channels from ``own`` on, and a
+    turn follows each word. These words belong to the answer, so the first read of the chain is
+    cued by the question alone, at a share of ``FIRST`` (a question of two facts is longer than
+    either record), and the second by what the first told, the question's rest and the brain's own
+    words. The first must leave at least ``OPEN`` of the question's weight open. The second record
+    is one that does not repeat the first and holds at least ``REST``
+    of the weight of the question's rest and ``TOLD`` of what the first told. Where there is
+    none, the question asks one fact and is read as without ``rest``.
     """
 
     # the store's settings that the brain does not name: the library store's founders, a first
@@ -1270,6 +1290,17 @@ class LongTermRecords:
     # good; a record below them is forgotten once it has faded for as long as the store keeps
     # its depth (``hold``, eight capacities): one time scale for both
     KEEP: ClassVar[float] = 8.0
+    # the questions an entry's rarity among questions starts from (``asked``)
+    ASKED: ClassVar[float] = 100.0
+    # a chain with ``own``: the share of the question the first record holds, of the question's
+    # rest the second holds, and of what the first told the second holds; and the weight, as a
+    # share of the first record's mean, from which on an entry the first told leads to the second
+    NAMING: ClassVar[float] = 0.6
+    FIRST: ClassVar[float] = 0.3
+    REST: ClassVar[float] = 0.1
+    TOLD: ClassVar[float] = 0.2
+    # the share of the question's weight that the first must leave open for a second read
+    OPEN: ClassVar[float] = 0.25
 
     def __init__(
         self,
@@ -1294,6 +1325,8 @@ class LongTermRecords:
         attention: float | None = None,
         motor: float = 0.0,
         strength: bool = False,
+        own: int | None = None,
+        asked: bool = False,
     ) -> None:
         if strength and not fade:
             raise ValueError("longterm_strength reads the records' fade: it needs longterm_fade")
@@ -1316,11 +1349,22 @@ class LongTermRecords:
         if (best or rest) and distinct is None:
             raise ValueError("longterm_best and longterm_rest read records by what tells them "
                              "apart: they need longterm_distinct")
+        if asked and (distinct is None or attention is not None):
+            raise ValueError("longterm_asked weighs what longterm_distinct reads by: it needs "
+                             "longterm_distinct, and longterm_attention has a law of its own")
+        if own is not None and not rest:
+            raise ValueError("longterm_own keeps the brain's own words out of the first read of a "
+                             "chain: it needs longterm_rest")
         if attention is not None and distinct is None:
             raise ValueError("longterm_attention teaches each head where to look among records "
                              "read by what tells them apart: it needs longterm_distinct")
         self.distinct = None if distinct is None else float(distinct)
         self.best, self.rest = bool(best), bool(rest)
+        self.asked = bool(asked)
+        self.counting = True  # with ``asked``: whether a question heard now is counted
+        self.own = None if own is None else int(own)
+        self.linked: dict[int, int] = {}  # each stream's first record where its latest read chained
+        self.own_entries: set[int] = set()  # the codebook's entries heard on the own channels
         self.message = message
         self.turn = None if turn is None else int(turn)
         self.rare = float(rare)
@@ -1676,6 +1720,8 @@ class LongTermRecords:
     def _turn_slots(self, row: int, cue: np.ndarray) -> list[int]:
         """Each head's record at a turn of stream ``row`` read by what tells its records apart:
         the first by the cue, each further head chained from the record before."""
+        if self.own is not None:
+            return self._own_chain(row, cue)
         slots = [self._read_distinct(row, cue)]
         # each head chains from the record before; with ``rest`` at least two reads
         for _ in range(1, max(self.heads, 2 if self.rest else 1)):
@@ -1748,12 +1794,18 @@ class LongTermRecords:
     def weights(self, row: int, entries: np.ndarray | None = None) -> np.ndarray:
         """The weight among stream ``row``'s records of each of ``entries`` (every codebook
         entry where None): ``log((n + 1) / (held + 1))`` for an entry ``held`` of the ``n``
-        records hold, 0 for an entry none holds."""
+        records hold, 0 for an entry none holds; with ``asked`` at most the entry's rarity
+        among the questions heard."""
         n = self.stores[row].count
         postings = self._postings[row] if row < len(self._postings) else {}
         which = np.arange(self.entries) if entries is None else np.asarray(entries)
         held = np.array([len(postings.get(int(e), ())) for e in which], dtype=np.float64)
-        return np.where(held > 0, np.log((n + 1.0) / (held + 1.0)), 0.0)
+        weight = np.where(held > 0, np.log((n + 1.0) / (held + 1.0)), 0.0)
+        if self.asked and self.questions:
+            heard = np.array([self.asked_in.get(int(e), 0) for e in which], dtype=np.float64)
+            rare = np.log((self.questions + self.ASKED) / np.maximum(heard, 1e-9))
+            weight = np.minimum(weight, rare)
+        return weight
 
     def entry(self, code: np.ndarray) -> int:
         """The codebook entry of a heard moment's code, added where it is new."""
@@ -1791,10 +1843,12 @@ class LongTermRecords:
                 self._hold(row, slot, np.zeros(0, dtype=np.int64))
                 del members[slot]
 
-    def _read_distinct(self, row: int, cue: np.ndarray, exclude: list[int] | None = None) -> int:
+    def _read_distinct(self, row: int, cue: np.ndarray, exclude: Any = None,
+                       match: float | None = None) -> int:
         """The latest record of stream ``row`` that holds at least ``match`` of the weight of
         the cue's distinct entries (``cue`` the entries, ascending); with ``best`` the latest of
         those that hold the most; -1 for none."""
+        match = self.match if match is None else match
         n = self.stores[row].count
         cue = np.asarray(cue, dtype=np.int64)
         if not n or not len(cue):
@@ -1811,12 +1865,12 @@ class LongTermRecords:
         shares = np.repeat(weight[kept], [len(p) for p in parts])
         found, at = np.unique(slots, return_inverse=True)
         held = np.bincount(at, weights=shares, minlength=len(found)) / weight.sum()
-        if self.match <= 1e-12:  # every record holds a share of none at least
+        if match <= 1e-12:  # every record holds a share of none at least
             every = np.zeros(n)
             every[found] = held
             found, held = np.arange(n), every
-        able = held >= self.match - 1e-12
-        if exclude:
+        able = held >= match - 1e-12
+        if exclude is not None and len(exclude):
             able &= ~np.isin(found, np.asarray(exclude, dtype=np.int64))
         if not able.any():
             return -1
@@ -1838,6 +1892,46 @@ class LongTermRecords:
             return -1
         about = int(outside[int(np.argmin(np.where(weight > 0, weight, np.inf)))])
         return self._read_distinct(row, np.array([about]), exclude=slots)
+
+    def _own_chain(self, row: int, cue: np.ndarray) -> list[int]:
+        """Each head's record with ``own``: the answering record, then the one before it."""
+        self.linked.pop(row, None)
+        silent = [-1] * (self.heads - 1)
+        one = [self._read_distinct(row, cue), *silent]
+        spoken = np.isin(cue, list(self.own_entries))
+        question, said = cue[~spoken], cue[spoken]
+        first = self._read_distinct(row, question, match=self.FIRST)
+        if first < 0:
+            return one
+        held = self._members[row][first]
+        held = held[~np.isin(held, list(self.own_entries))]
+        weight = self.weights(row, question)
+        rest = question[(weight >= self.distinct * weight.max()) & ~np.isin(question, held)]
+        told = held[~np.isin(held, question)]
+        # a name leads on, a mark or a little word that many records hold does not
+        told = told[self.weights(row, told) >= self.NAMING * self.weights(row, held).mean()]
+        if not len(rest) or not len(told):
+            return one
+        if self.weights(row, rest).sum() < self.OPEN * weight.sum():
+            return one  # the first answers most of the question
+        # the records that say as much as the first are its own statement, a word further on
+        able = (self._shares(row, rest) >= self.REST) & (self._shares(row, told) >= self.TOLD)
+        able &= self._shares(row, held, weighed=False) < 1.0 - 1e-9
+        second = self._read_distinct(row, np.unique(np.concatenate([told, rest, said])),
+                                     exclude=np.flatnonzero(~able))
+        if second < 0:
+            return one
+        self.linked[row] = first
+        return [second, first, *silent][: self.heads]
+
+    def _shares(self, row: int, entries: np.ndarray, weighed: bool = True) -> np.ndarray:
+        """The share of the entries' weight, or of their number, that each record holds."""
+        weight = self.weights(row, entries) if weighed else np.ones(len(entries))
+        out = np.zeros(self.stores[row].count)
+        for e, w in zip(entries.tolist(), weight.tolist(), strict=True):
+            if w:
+                out[self._postings[row][e]] += w
+        return out / max(float(weight.sum()), 1e-12)
 
     def _rest(self, row: int, slots: list[int], cue: np.ndarray) -> int:
         """The next head's record with ``rest``: cued by the record before's entries outside
@@ -1867,9 +1961,11 @@ class LongTermRecords:
             self.heard += codes.sum(axis=0)
             self.moments += batch
             for row in np.flatnonzero(value):
-                if self.attention is not None and not x[row].any() and len(self._asked[row]):
+                held = (self._asked[row] if self.attention is not None
+                        else self._cues[row] if self.asked and self.counting else ())
+                if not x[row].any() and len(held):
                     self.questions += 1  # a question: its entries are counted once each
-                    for e in set(self._asked[row].tolist()):
+                    for e in set(np.asarray(held).tolist()):
                         self.asked_in[e] = self.asked_in.get(e, 0) + 1
                 if not (x[row].any() and self.key[row].any()):
                     continue
@@ -1897,6 +1993,8 @@ class LongTermRecords:
             for row in np.flatnonzero(grow):
                 if codes[row].any():
                     heard = self.entry(codes[row])
+                    if self.own is not None and not x[row, : self.own].any():
+                        self.own_entries.add(heard)
                     self._wsets[row].add(heard)
                     if self.attention is not None:
                         self._wlists[row].append(heard)
@@ -2103,7 +2201,8 @@ class LongTermRecords:
         out._cues = [held.copy() for held in self._cues]
         out._wlists = [list(held) for held in self._wlists]
         out._asked = [held.copy() for held in self._asked]
-        out.asked_in = dict(self.asked_in)
+        out.linked = dict(self.linked)
+        out.asked_in, out.own_entries = dict(self.asked_in), set(self.own_entries)
         out._entries, out._codes = dict(self._entries), list(self._codes)
         return out
 
@@ -2132,6 +2231,10 @@ class LongTermRecords:
             out["best"] = True
         if self.rest:
             out["rest"] = True
+        if self.own is not None:
+            out["own"] = self.own
+        if self.asked:
+            out["asked"] = True
         if self.attention is not None:
             out["attention"] = self.attention
         if self.motor:
@@ -2160,6 +2263,8 @@ class LongTermRecords:
                        held=np.array(entries_held, dtype=np.int64).reshape(-1, 3),
                        window_entries=np.array(window, dtype=np.int64).reshape(-1, 2),
                        cue_entries=np.array(cue, dtype=np.int64).reshape(-1, 2))
+        if self.own is not None:
+            out["own_entries"] = np.array(sorted(self.own_entries), dtype=np.int64)
         if self.attended is not None:
             # the windows and questions in the order heard, as (stream, entry) rows in order,
             # and the heads' maps
@@ -2168,11 +2273,12 @@ class LongTermRecords:
                                        for e in held], dtype=np.int64).reshape(-1, 2),
                 asked_order=np.array([(row, e) for row, held in enumerate(self._asked)
                                       for e in held.tolist()], dtype=np.int64).reshape(-1, 2),
-                asked_counts=np.array(sorted(self.asked_in.items()),
-                                      dtype=np.int64).reshape(-1, 2),
-                questions=np.array(self.questions),
                 **self.attended.arrays(),
             )
+        if self.attended is not None or self.asked:
+            out.update(asked_counts=np.array(sorted(self.asked_in.items()),
+                                             dtype=np.int64).reshape(-1, 2),
+                       questions=np.array(self.questions))
         for s, store in enumerate(self.stores):
             by_rows, whole = self._saved(store)
             for name in (*self.SAVED_ROWS, *by_rows, *self._strong()):
@@ -2292,19 +2398,27 @@ class LongTermRecords:
                 self._wsets[row].add(e)
             for row, e in cue.tolist():
                 self._cues[row] = np.union1d(self._cues[row], [e]).astype(np.int64)
+        if self.own is not None:
+            own = np.asarray(arrays.get("own_entries", [-1]))
+            if own.ndim != 1 or (len(own) and (own.min() < 0 or own.max() >= self.entries)):
+                raise ValueError("invalid saved long-term records: the brain's own entries")
+            self.own_entries = set(own.tolist())
         self._said = [{} for _ in self.stores]
         self._wlists = [[] for _ in since]
         self._asked = [np.zeros(0, dtype=np.int64) for _ in since]
-        if self.attended is not None:
-            for name in ("window_order", "asked_order", "asked_counts", "questions"):
-                if name not in arrays:
-                    raise ValueError("missing saved long-term records: the questions' order")
+        if self.attended is not None or self.asked:
+            if any(name not in arrays for name in ("asked_counts", "questions")):
+                raise ValueError("missing saved long-term records: the questions' counts")
             counted = np.asarray(arrays["asked_counts"])
             if counted.ndim != 2 or counted.shape[1] != 2 or (len(counted) and (
                     counted.min() < 0 or counted[:, 0].max() >= self.entries)):
                 raise ValueError("invalid saved long-term records: the questions' counts")
             self.asked_in = {int(e): int(n) for e, n in counted.tolist()}
             self.questions = int(np.asarray(arrays["questions"]))
+        if self.attended is not None:
+            for name in ("window_order", "asked_order"):
+                if name not in arrays:
+                    raise ValueError("missing saved long-term records: the questions' order")
             ordered = [np.asarray(arrays[name]) for name in ("window_order", "asked_order")]
             if any(a.ndim != 2 or a.shape[1] != 2 or (len(a) and (
                     a.min() < 0 or a[:, 0].max() >= len(since) or a[:, 1].max() >= self.entries))

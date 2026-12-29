@@ -179,7 +179,8 @@ FEATURES = frozenset(
     {"strength", "heads", "recall_strength", "surprise", "map", "bound", "cortex_reads",
      "recall_key_norm", "learning_credit", "learning_surprise_slots", "returns", "map_read",
      "recall_importance", "recall_sense", "recall_cache", "bound_learned_code",
-     "bound_question", "paid_keys", "memory_trust"}
+     "bound_question", "paid_keys", "memory_trust", "own_voice",
+     "asked"}
 )
 # A memory's group in BRAIN_FORMAT and the prefix the reader validates its arrays under; the
 # episodic memory's arrays are the context store's and the stream's (``_flat_layout``).
@@ -1119,6 +1120,11 @@ _LONGTERM_FOUNDERS: dict[str, Any] = {
     # a record's strength (#336): kept past LongTermRecords.KEEP tellings, the rest forgotten in
     # time, the brain's surprise at a write counted as tellings
     "strength": False,
+    # the input channel from which on the brain hears its own words (a chain's first read
+    # leaves them out)
+    "own": None,
+    # an entry weighs at most its rarity among the questions heard
+    "asked": False,
 }
 # The sizes of the address of pairs where ``longterm_pairs`` builds one, constants: the one point
 # a brain was read at (benchmarks/memory_scale, the fifth declaration, #310).
@@ -1179,13 +1185,18 @@ def _longterm_genes(longterm: Any, genes: Mapping[str, Any]) -> dict[str, Any]:
         if out["turn"] is None or not 0 < out["distinct"] <= 1:
             raise ValueError("longterm_distinct is a share of a cue's heaviest weight in (0, 1], "
                              "and it reads turns: it needs longterm_turn=channel")
-    for name in ("best", "rest"):
+    for name in ("best", "rest", "asked"):
         if not isinstance(out[name], (bool, np.bool_)):
             raise ValueError(f"longterm_{name} must be boolean")
         out[name] = bool(out[name])
         if out[name] and out["distinct"] is None:
             raise ValueError(f"longterm_{name} reads records by what tells them apart: it "
                              "needs longterm_distinct")
+    if out["own"] is not None:
+        out["own"] = _count("longterm_own", out["own"], low=1)
+        if not out["rest"]:
+            raise ValueError("longterm_own keeps the brain's own words out of the first read of a "
+                             "chain: it needs longterm_rest")
     out["pairs"] = _count("longterm_pairs", out["pairs"], low=0)
     if out["pairs"] == 1:
         raise ValueError("longterm_pairs is 0 or the units whose pairs file a record: at least 2")
@@ -2386,6 +2397,10 @@ def _saved_features(saved: Mapping[str, Any]) -> list[str]:
     if isinstance(records, dict) and (
             records.get("attention") is not None or records.get("motor")):
         out.append("heads")
+    if isinstance(records, dict) and records.get("own") is not None:
+        out.append("own_voice")
+    if isinstance(records, dict) and records.get("asked"):
+        out.append("asked")
     if isinstance(recalled, dict) and bool(recalled.get("strength")):
         out.append("recall_strength")
     if isinstance(recalled, dict) and bool(recalled.get("key_norm")):
@@ -3639,6 +3654,7 @@ class Brain:
                 winners=kept_records["winners"], candidates=kept_records["candidates"],
                 fade=kept_records["fade"], attention=kept_records["attention"],
                 motor=kept_records["motor"], strength=kept_records["strength"],
+                own=kept_records["own"], asked=kept_records["asked"],
             )
         # The index memory of the stream's moments. Populations named ``recall`` and ``next``
         # without ``recall=True`` are ordinary ones: an instrument may name and drive its own.
@@ -4999,6 +5015,10 @@ class Brain:
                 genes["longterm_best"] = True
             if kept.rest:
                 genes["longterm_rest"] = True
+            if kept.own is not None:
+                genes["longterm_own"] = kept.own
+            if kept.asked:
+                genes["longterm_asked"] = True
             if kept.attention is not None:
                 genes["longterm_attention"] = kept.attention
             if kept.motor:
@@ -9247,6 +9267,10 @@ class Brain:
             self._composition is not None and "cortex_reads" in self._composition) else None
         if reads is not None:
             features.append("cortex_reads")
+        if self.longterm is not None and self.longterm.own is not None:
+            features.append("own_voice")
+        if self.longterm is not None and self.longterm.asked:
+            features.append("asked")
         if self.longterm is not None and (
                 self.longterm.attention is not None or self.longterm.motor):
             features.append("heads")

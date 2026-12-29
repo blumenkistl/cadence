@@ -2255,6 +2255,8 @@ one fact and that record is the chain.
 | `longterm_distinct` | `None`, off | construction | A cue keeps its entries of at least this share of its heaviest weight |
 | `longterm_best` | `False` | construction | The read takes the record holding the most of the cue's weight; needs `longterm_distinct` |
 | `longterm_rest` | `False` | construction | A second read takes what the question asks beyond the first record; the answering record on `longterm`; needs `longterm_distinct` |
+| `longterm_asked` | `False` | construction | An entry weighs at most its rarity among the questions heard (turns whose value moment was silent), so a word common to questions but rare among the records does not decide a read; needs `longterm_distinct`, excludes `longterm_attention` |
+| `longterm_own` | `None`, off | construction | The input channel from which on the brain hears its own words: a chain's first read leaves them out, so an answer of several words stays on its two facts; needs `longterm_rest` |
 | `longterm_attention` | `None`, off | construction | The rate of the heads' lesson: each head reads a record of its own in one answer ([below](#several-heads-each-with-a-record-of-its-own-opt-in)); needs `longterm_distinct` |
 | `longterm_motor` | `0.0`, off | construction | The scale of a plastic projection from each head's region to the motor region |
 

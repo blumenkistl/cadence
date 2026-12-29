@@ -810,3 +810,70 @@ def test_entries_saved_as_tables_load_as_the_lists_they_were():
     for name in ("sets", "wset", "cue", "codebook", "stamps"):
         np.testing.assert_array_equal(getattr(second.longterm, name), getattr(kept, name),
                                       err_msg=name)
+
+
+def test_a_chain_leaves_the_brains_own_words_to_the_second_read(tmp_path):
+    """Facts 0-6 -> 10 and 10-7 -> 11. "7 of 0's 6" is answered by the second through the first,
+    also once the brain has said a word of it (heard on the channel from 13 on)."""
+    b = turns_brain(longterm_distinct=0.1, longterm_match=0.5, longterm_best=True,
+                    longterm_rest=True, longterm_own=13)
+    b.reset()
+    say(b, 0, 6, TURN, 10, 10, 7, TURN, 11, 1, 6, TURN, 12, 12, 7, TURN, 9)
+    say(b, 10, 7, 13, TURN, 8)  # the second word of 10's fact, after the first
+    say(b, 2, 8, TURN, 3, 3, 8, TURN, 4, 4, 8, TURN, 5, 5, 8, TURN, 2)  # and other facts
+    for asked, first, second in (((0, 7, TURN), 0, {1, 4}), ((0, 7, 13, TURN), 0, {4})):
+        b.reset()
+        say(b, *asked)
+        b.stimulus(np.zeros((1, INPUTS)))
+        assert b.longterm.linked == {0: first} and int(b.longterm.read_slots[0, 0]) in second
+    b.reset()
+    say(b, 1, 6, TURN)  # one fact
+    b.stimulus(np.zeros((1, INPUTS)))
+    assert b.longterm.linked == {} and b.longterm.read_slots[0, 0] == 2
+    again = cd.Brain.load(b.save(tmp_path / "own.npz"))
+    assert again.longterm.own == 13 and again.longterm.own_entries == b.longterm.own_entries != set()
+    with pytest.raises(ValueError, match="longterm_rest"):
+        turns_brain(longterm_distinct=0.1, longterm_own=13)
+
+
+# -- what questions hold in common weighs less
+
+
+def asked_brain(**settings):
+    return turns_brain(longterm_distinct=0.1, longterm_match=0.5, longterm_best=True, **settings)
+
+
+def test_a_word_of_many_questions_no_longer_leads_to_the_record_that_happens_to_hold_it():
+    read = {}
+    for asked in (False, True):
+        b = asked_brain(longterm_asked=asked)
+        b.reset()
+        for subject in (1, 2, 3, 4, 5, 0, 0):  # 0 stands in two records, the word 8 in one
+            say(b, subject, 6, TURN, 10)
+        say(b, 8, 7, TURN, 11)
+        for subject in (1, 2, 3, 4, 5) * 40:  # 8 is a word of every question
+            say(b, 8, subject, TURN)
+            b.act(np.zeros((1, INPUTS)), greedy=True)
+        assert b.longterm.questions == (200 if asked else 0)
+        assert b.longterm.counts["writes"] == 8
+        say(b, 8, 0, TURN)
+        b.stimulus(np.zeros((1, INPUTS)))
+        read[asked] = int(b.longterm.read_slots[0, 0])
+        weights = b.longterm.weights(0)
+    assert read == {False: 7, True: 6}
+    assert weights[b.longterm.entry(b.longterm.message.code(moment(0))[0])] > 0
+
+
+def test_the_questions_counts_survive_a_checkpoint_and_need_distinct(tmp_path):
+    first = asked_brain(longterm_asked=True)
+    first.reset()
+    say(first, 0, 6, TURN, 10, 8, 0, TURN)
+    first.act(np.zeros((1, INPUTS)), greedy=True)
+    second = cd.Brain.load(first.save(tmp_path / "asked.npz"))
+    assert second.longterm.asked and second.longterm.questions == 1
+    assert second.longterm.asked_in == first.longterm.asked_in
+    np.testing.assert_array_equal(first.longterm.weights(0), second.longterm.weights(0))
+    assert first.describe()["genes"]["longterm_asked"] is True
+    assert "asked" not in asked_brain().longterm.to_dict()
+    with pytest.raises(ValueError, match="longterm_distinct"):
+        turns_brain(longterm_asked=True)
