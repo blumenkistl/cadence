@@ -877,3 +877,67 @@ def test_the_questions_counts_survive_a_checkpoint_and_need_distinct(tmp_path):
     assert "asked" not in asked_brain().longterm.to_dict()
     with pytest.raises(ValueError, match="longterm_distinct"):
         turns_brain(longterm_asked=True)
+
+
+# -- a word of like use stands for one that a record lacks
+
+
+def told_of(b, seed=0):
+    """Verbs 0, 1 with the objects 2, 3, 4 and verbs 5, 6 with 7, 8, 9; the subjects 10, 13 and 11."""
+    b.reset()
+    rng = np.random.default_rng(seed)
+    for _ in range(60):
+        kind = int(rng.integers(2))
+        verb, thing = int(rng.integers(2)) + 5 * kind, int(rng.integers(3)) + 2 + 5 * kind
+        say(b, int(rng.choice([10, 13])), verb, thing, TURN, 12)
+    for told in ((11, 0, 2), (11, 5, 7)):  # the last subject does one thing of either kind
+        say(b, *told, TURN, 12)
+
+
+def entry_of(b, on):
+    return b.longterm.entry(b.longterm.message.code(moment(on))[0])
+
+
+def like_brain(**settings):
+    return cd.Brain.compose(INPUTS, 4, modules=(32,), seed=0, backend="cpu", message=70,
+                            longterm=200, longterm_turn=TURN, longterm_distinct=0.05,
+                            longterm_match=0.4, longterm_best=True, **settings)
+
+
+def test_a_verb_never_told_of_a_subject_leads_to_the_verb_used_like_it():
+    right = {}
+    for alike in (0.0, 0.5):
+        b = like_brain(longterm_alike=alike)
+        told_of(b)
+        right[alike] = 0
+        for verb, told in ((1, 0), (6, 5), (0, 0), (5, 5)):
+            say(b, 11, verb, TURN)
+            b.stimulus(np.zeros((1, INPUTS)))
+            slot = int(b.longterm.read_slots[0, 0])
+            held = b.longterm._members[0][slot]
+            right[alike] += entry_of(b, 11) in held and entry_of(b, told) in held
+            b.act(np.zeros((1, INPUTS)), greedy=True)
+    near, likeness = b.longterm.kin(0, entry_of(b, 1))
+    assert near[0] == entry_of(b, 0) and likeness[0] > 0.5
+    assert entry_of(b, 2) not in near  # said in one statement with it
+    assert right[0.5] == 4 > right[0.0]
+
+
+def test_what_is_alike_is_the_same_after_a_checkpoint_and_costs_nothing_unasked(tmp_path):
+    first = like_brain(longterm_alike=0.5)
+    told_of(first)
+    second = cd.Brain.load(first.save(tmp_path / "alike.npz"))
+    assert second.longterm.alike == 0.5
+    assert second.describe()["genes"]["longterm_alike"] == 0.5
+    for on in range(13):
+        for a, b in zip(first.longterm.kin(0, entry_of(first, on)),
+                        second.longterm.kin(0, entry_of(second, on)), strict=True):
+            np.testing.assert_array_equal(a, b)
+    plain = like_brain()
+    told_of(plain)
+    assert "alike" not in plain.longterm.to_dict() and not plain.longterm._beside
+    for refused in ({"longterm_alike": 1.0}, {"longterm_alike": -0.1}):
+        with pytest.raises(ValueError, match="longterm_alike"):
+            like_brain(**refused)
+    with pytest.raises(ValueError, match="longterm_distinct"):
+        turns_brain(longterm_alike=0.5)

@@ -1183,6 +1183,61 @@ class LongTermMemory:
         return int(sum(a.nbytes for a in held))
 
 
+class _Beside:
+    """Which entries stand in one statement, and how much more often than by chance."""
+
+    def __init__(self, told: list[tuple[int, ...]], entries: int, until: int) -> None:
+        self.until = until
+        self._kin: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        held = np.bincount([e for t in told for e in t], minlength=entries).astype(np.float64)
+        # every ordered pair of entries of a statement, as one number each
+        parts = [self._pairs(told[at:at + 1024], entries) for at in range(0, len(told), 1024)]
+        pairs, at = np.unique(np.concatenate([p for p, _ in parts] or [np.zeros(0, np.int64)]),
+                              return_inverse=True)
+        times = np.bincount(at, weights=np.concatenate([n for _, n in parts] or [np.zeros(0)]),
+                            minlength=len(pairs))
+        rows, self.beside = np.divmod(pairs, max(entries, 1))
+        lift = np.log(times * float(len(told)) / (held[rows] * held[self.beside]))
+        lift = np.where(lift > 1e-9, lift, 0.0)
+        # what stands in every statement of an entry is a part of it, not its company
+        self.lift = np.where(times < held[rows], lift, 0.0)
+        self.back = np.where(times < held[self.beside], lift, 0.0)  # the same, seen from there
+        self.starts = np.searchsorted(rows, np.arange(entries + 1))
+        self.norm = np.sqrt(np.bincount(rows, weights=self.lift**2, minlength=entries))
+        self.entries = entries
+
+    @staticmethod
+    def _pairs(told: list[tuple[int, ...]], entries: int) -> tuple[np.ndarray, np.ndarray]:
+        out = []
+        for statement in told:
+            t = np.array(statement, dtype=np.int64)
+            out.append((t[:, None] * entries + t[None, :])[~np.eye(len(t), dtype=bool)])
+        return np.unique(np.concatenate(out), return_counts=True)
+
+    def kin(self, entry: int, most: int, near: float) -> tuple[np.ndarray, np.ndarray]:
+        found = self._kin.get(entry)
+        if found is not None:
+            return found
+        none = np.zeros(0, dtype=np.int64), np.zeros(0)
+        if entry >= self.entries or not self.norm[entry]:
+            return none
+        at = slice(self.starts[entry], self.starts[entry + 1])
+        others, lift = self.beside[at], self.lift[at]
+        around, lift = others[lift > 0], lift[lift > 0]
+        sizes = self.starts[around + 1] - self.starts[around]
+        index = np.arange(int(sizes.sum())) - np.repeat(np.cumsum(sizes) - sizes, sizes)
+        index += np.repeat(self.starts[around], sizes)
+        like = np.bincount(self.beside[index], weights=self.back[index] * np.repeat(lift, sizes),
+                           minlength=self.entries)
+        like /= np.maximum(self.norm * self.norm[entry], 1e-12)
+        like[others] = 0.0  # said together, so neither stands for the other
+        like[entry] = 0.0
+        best = np.lexsort((np.arange(self.entries), -like))[:most]
+        best = best[like[best] >= near]
+        self._kin[entry] = found = best, like[best]
+        return found
+
+
 class LongTermRecords:
     """A brain's own long-term memory (``Brain.compose(longterm=records)``): records keyed by
     the brain's held message, on regions the association reads.
@@ -1278,6 +1333,20 @@ class LongTermRecords:
     is one that does not repeat the first and holds at least ``REST``
     of the weight of the question's rest and ``TOLD`` of what the first told. Where there is
     none, the question asks one fact and is read as without ``rest``.
+
+    **A word that means much the same (``alike=share``, with ``distinct``).** A question may use a
+    word that no record of its subject holds ("drinks", where "sips" was told). Two entries are
+    alike as far as they are heard beside the same entries and never in one statement (``kin``):
+    the cosine of the logarithms of how much more often than by chance each stands beside every
+    other; what stands in every statement of an entry is a part of it and not counted, so an entry
+    told of once has no kin. An entry of the cue that a record lacks then counts by ``alike`` times
+    that cosine where the record holds one of its ``KIN`` nearest, at least ``NEAR`` alike; the
+    entry itself counts in full, so the same word wins. In a chain with ``own`` an entry whose kin
+    (at least ``MEANT`` alike) the first record holds is no longer open. Nothing is stored beside
+    the records: the likeness is read from what they hold, anew at the first read after a write,
+    which takes a second or two over thousands of statements; a caller that tells many in a row
+    sets ``alike`` to 0 meanwhile. It tells what is said of the same things, not what is true of
+    them: opposites are alike, too.
     """
 
     # the store's settings that the brain does not name: the library store's founders, a first
@@ -1301,6 +1370,11 @@ class LongTermRecords:
     TOLD: ClassVar[float] = 0.2
     # the share of the question's weight that the first must leave open for a second read
     OPEN: ClassVar[float] = 0.25
+    # with ``alike``: how many of an entry's nearest may stand for it, from which likeness on,
+    # and from which on one answers for it in a chain
+    KIN: ClassVar[int] = 8
+    NEAR: ClassVar[float] = 0.45
+    MEANT: ClassVar[float] = 0.45
 
     def __init__(
         self,
@@ -1327,6 +1401,7 @@ class LongTermRecords:
         strength: bool = False,
         own: int | None = None,
         asked: bool = False,
+        alike: float = 0.0,
     ) -> None:
         if strength and not fade:
             raise ValueError("longterm_strength reads the records' fade: it needs longterm_fade")
@@ -1352,6 +1427,12 @@ class LongTermRecords:
         if asked and (distinct is None or attention is not None):
             raise ValueError("longterm_asked weighs what longterm_distinct reads by: it needs "
                              "longterm_distinct, and longterm_attention has a law of its own")
+        if not 0.0 <= float(alike) < 1.0:
+            raise ValueError("longterm_alike is what a like word counts beside the word itself: "
+                             "it lies in [0, 1)")
+        if alike and (distinct is None or attention is not None or strength):
+            raise ValueError("longterm_alike compares what longterm_distinct reads by: it needs "
+                             "longterm_distinct, without longterm_attention or longterm_strength")
         if own is not None and not rest:
             raise ValueError("longterm_own keeps the brain's own words out of the first read of a "
                              "chain: it needs longterm_rest")
@@ -1361,6 +1442,8 @@ class LongTermRecords:
         self.distinct = None if distinct is None else float(distinct)
         self.best, self.rest = bool(best), bool(rest)
         self.asked = bool(asked)
+        self.alike = float(alike)
+        self._beside: dict[int, _Beside] = {}  # each stream's entries side by side (``kin``)
         self.counting = True  # with ``asked``: whether a question heard now is counted
         self.own = None if own is None else int(own)
         self.linked: dict[int, int] = {}  # each stream's first record where its latest read chained
@@ -1860,9 +1943,15 @@ class LongTermRecords:
         weight = weight * (weight >= self.distinct * weight.max() - 1e-12)
         kept = np.flatnonzero(weight)
         postings = self._postings[row]
-        parts = [np.asarray(postings[int(cue[i])], dtype=np.int64) for i in kept]
+        if self.alike:
+            held_by = [self._meant(row, int(cue[i])) for i in kept]
+            parts = [slots for slots, _ in held_by]
+            shares = np.concatenate([weight[i] * share for i, (_, share) in
+                                     zip(kept, held_by, strict=True)])
+        else:
+            parts = [np.asarray(postings[int(cue[i])], dtype=np.int64) for i in kept]
+            shares = np.repeat(weight[kept], [len(p) for p in parts])
         slots = np.concatenate(parts)
-        shares = np.repeat(weight[kept], [len(p) for p in parts])
         found, at = np.unique(slots, return_inverse=True)
         held = np.bincount(at, weights=shares, minlength=len(found)) / weight.sum()
         if match <= 1e-12:  # every record holds a share of none at least
@@ -1878,6 +1967,42 @@ class LongTermRecords:
             able &= held >= held[able].max() - 1e-9
         stamps = self.stamps[row, found]
         return int(found[int(np.argmax(np.where(able, stamps, -1.0)))])
+
+    def kin(self, row: int, entry: int) -> tuple[np.ndarray, np.ndarray]:
+        """The entries nearest in meaning to ``entry`` among stream ``row``'s records, at most
+        ``KIN``, and how alike each is, the nearest first (``alike``)."""
+        store = self.stores[row]
+        beside = self._beside.get(row)
+        if beside is None or beside.until != store.writes:
+            told = {
+                tuple(e for e in held.tolist() if e not in self.own_entries): None
+                for held in self._members[row].values()
+            }
+            beside = self._beside[row] = _Beside(list(told), self.entries, store.writes)
+        return beside.kin(entry, self.KIN, self.NEAR)
+
+    def _meant(self, row: int, entry: int) -> tuple[np.ndarray, np.ndarray]:
+        """The records that hold ``entry`` or one of its kin, and what it counts in each."""
+        postings = self._postings[row]
+        out = [np.asarray(postings.get(entry, ()), dtype=np.int64)]
+        shares = [np.ones(len(out[0]))]
+        near, likeness = self.kin(row, entry)
+        for other, share in zip(near.tolist(), likeness.tolist(), strict=True):
+            slots = np.asarray(postings.get(other, ()), dtype=np.int64)
+            out.append(slots)
+            shares.append(np.full(len(slots), self.alike * share))
+        # the most that a record says for it: the word itself comes first, then its nearest
+        slots, first = np.unique(np.concatenate(out), return_index=True)
+        return slots, np.concatenate(shares)[first]
+
+    def _answered(self, row: int, question: np.ndarray, held: np.ndarray) -> np.ndarray:
+        """Which entries of the question ``held`` holds, themselves or as what is meant."""
+        out = np.isin(question, held)
+        if self.alike:
+            for i in np.flatnonzero(~out):
+                near, likeness = self.kin(row, int(question[i]))
+                out[i] = bool(np.isin(near[likeness >= self.MEANT], held).any())
+        return out
 
     def _chain(self, row: int, slots: list[int], cue: np.ndarray) -> int:
         """The next head's record: the latest other record holding the entry of the record
@@ -1906,7 +2031,8 @@ class LongTermRecords:
         held = self._members[row][first]
         held = held[~np.isin(held, list(self.own_entries))]
         weight = self.weights(row, question)
-        rest = question[(weight >= self.distinct * weight.max()) & ~np.isin(question, held)]
+        rest = question[(weight >= self.distinct * weight.max()) 
+                        & ~self._answered(row, question, held)]
         told = held[~np.isin(held, question)]
         # a name leads on, a mark or a little word that many records hold does not
         told = told[self.weights(row, told) >= self.NAMING * self.weights(row, held).mean()]
@@ -2156,6 +2282,7 @@ class LongTermRecords:
         kept = [int(i) for i in index if int(i) < len(self._members)]
         self._members = [self._members[i] for i in kept]
         self._postings = [self._postings[i] for i in kept]
+        self._beside = {}
         if len(self._wsets) >= len(index):
             self._wsets = [self._wsets[int(i)] for i in index]
             self._cues = [self._cues[int(i)] for i in index]
@@ -2174,6 +2301,7 @@ class LongTermRecords:
         self.stamps = np.zeros((0, self.capacity))
         self._members, self._postings = [], []
         self._said = []
+        self._beside = {}
         self.counts = dict.fromkeys(self.counts, 0)
         self._bank()
 
@@ -2235,6 +2363,8 @@ class LongTermRecords:
             out["own"] = self.own
         if self.asked:
             out["asked"] = True
+        if self.alike:
+            out["alike"] = self.alike
         if self.attention is not None:
             out["attention"] = self.attention
         if self.motor:
