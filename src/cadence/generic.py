@@ -181,7 +181,7 @@ FEATURES = frozenset(
      "recall_importance", "recall_sense", "recall_cache", "bound_learned_code",
      "bound_question", "paid_keys", "memory_trust", "own_voice",
      "asked", "alike", "told", "unsaid",
-     "named"}
+     "named", "talked"}
 )
 # A memory's group in BRAIN_FORMAT and the prefix the reader validates its arrays under; the
 # episodic memory's arrays are the context store's and the stream's (``_flat_layout``).
@@ -1134,6 +1134,8 @@ _LONGTERM_FOUNDERS: dict[str, Any] = {
     "unsaid": False,
     # and says the name that the question holds where a record says "he" or "she"
     "named": False,
+    # what all of the talk before a question counts beside the question; 0 hears no talk
+    "talked": 0.0,
 }
 # The sizes of the address of pairs where ``longterm_pairs`` builds one, constants: the one point
 # a brain was read at (benchmarks/memory_scale, the fifth declaration, #310).
@@ -1223,6 +1225,13 @@ def _longterm_genes(longterm: Any, genes: Mapping[str, Any]) -> dict[str, Any]:
     if out["named"] and not out["unsaid"]:
         raise ValueError("longterm_named goes on behind a name by the words the brain has said: it "
                          "needs longterm_unsaid")
+    out["talked"] = real("longterm_talked", out["talked"], low=0)
+    if out["talked"] >= 1:
+        raise ValueError("longterm_talked is what the talk before a question counts beside the "
+                         "question: it lies in [0, 1)")
+    if out["talked"] and not out["unsaid"]:
+        raise ValueError("longterm_talked hears the talk before a question in the brain's own "
+                         "voice: it needs longterm_unsaid")
     if out["unsaid"] and not out["told"]:
         raise ValueError("longterm_unsaid knows a word it has said from the brain's own voice: it "
                          "needs longterm_told")
@@ -2443,6 +2452,8 @@ def _saved_features(saved: Mapping[str, Any]) -> list[str]:
         out.append("unsaid")
     if isinstance(records, dict) and records.get("named"):
         out.append("named")
+    if isinstance(records, dict) and records.get("talked"):
+        out.append("talked")
     if isinstance(recalled, dict) and bool(recalled.get("strength")):
         out.append("recall_strength")
     if isinstance(recalled, dict) and bool(recalled.get("key_norm")):
@@ -3699,6 +3710,7 @@ class Brain:
                 own=kept_records["own"], asked=kept_records["asked"],
                 alike=kept_records["alike"], told=kept_records["told"],
                 unsaid=kept_records["unsaid"], named=kept_records["named"],
+                talked=kept_records["talked"],
             )
         # The index memory of the stream's moments. Populations named ``recall`` and ``next``
         # without ``recall=True`` are ordinary ones: an instrument may name and drive its own.
@@ -5071,6 +5083,8 @@ class Brain:
                 genes["longterm_unsaid"] = True
             if kept.naming:
                 genes["longterm_named"] = True
+            if kept.talked:
+                genes["longterm_talked"] = kept.talked
             if kept.attention is not None:
                 genes["longterm_attention"] = kept.attention
             if kept.motor:
@@ -9331,6 +9345,8 @@ class Brain:
             features.append("unsaid")
         if self.longterm is not None and self.longterm.naming:
             features.append("named")
+        if self.longterm is not None and self.longterm.talked:
+            features.append("talked")
         if self.longterm is not None and (
                 self.longterm.attention is not None or self.longterm.motor):
             features.append("heads")

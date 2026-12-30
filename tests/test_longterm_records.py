@@ -1062,3 +1062,34 @@ def test_he_and_she_are_said_as_the_name_the_question_holds(tmp_path):
     assert due((8, 17)) == ([HE], False)  # nobody is named
     with pytest.raises(ValueError, match="longterm_unsaid"):
         told_brain(longterm_told=0.9, longterm_named=True)
+
+
+def test_a_question_goes_on_with_the_talk_before_it(tmp_path):
+    b = told_brain(longterm_told=0.9, longterm_unsaid=True, longterm_talked=0.2)
+
+    def hear(*moments):
+        b.reset()
+        for on in moments:
+            b.act(moment_of(OWN + FULL, on), greedy=True)
+
+    for name in range(4):  # each has a year of birth (8) and of death (9)
+        for verb in (8, 9):
+            hear(name, verb, 11 + name + 4 * (verb - 8), FULL, 11 + name + 4 * (verb - 8))
+    hear(OWN + 1, OWN + 8, 9)  # in the middle of a question
+    b = cd.Brain.load(b.save(tmp_path / "talked.npz"))
+    assert b.describe()["genes"]["longterm_talked"] == 0.2
+    b.act(moment_of(OWN + FULL, FULL), greedy=True)
+    for name in (1, 0, 2, 3):
+        if name != 1:  # that one is the saved talk
+            hear(OWN + name, OWN + 8, 9, FULL)
+        b.stimulus(np.zeros((1, OWN + FULL)))
+        value = b.longterm.stores[0].values[int(b.longterm.read_slots[0, 0])]
+        assert np.flatnonzero(value).tolist() == [15 + name]
+        equal, share = b.longterm.fit
+        assert equal == 4 and share > 0.3
+    hear(OWN + 1, OWN + 8, 2, 9, FULL)  # a name of its own comes before the talk
+    b.stimulus(np.zeros((1, OWN + FULL)))
+    value = b.longterm.stores[0].values[int(b.longterm.read_slots[0, 0])]
+    assert np.flatnonzero(value).tolist() == [17]
+    with pytest.raises(ValueError, match="longterm_unsaid"):
+        told_brain(longterm_told=0.9, longterm_talked=0.2)
