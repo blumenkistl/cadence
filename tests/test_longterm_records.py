@@ -1026,3 +1026,39 @@ def test_a_statement_in_another_order_goes_on_with_what_is_not_said_yet(tmp_path
             assert np.flatnonzero(value).tolist() == [due]
     with pytest.raises(ValueError, match="longterm_told"):
         told_brain(longterm_unsaid=True)
+
+
+def test_he_and_she_are_said_as_the_name_the_question_holds(tmp_path):
+    b = told_brain(longterm_told=0.9, longterm_unsaid=True, longterm_named=True)
+
+    def tell(words, before=(), only=None):  # each word is told with the whole statement
+        for i, word in enumerate(words):
+            if only in (None, i):
+                b.reset()
+                for on in (*words, *(OWN + w for w in before), *([OWN + 21 + i] if only is None else []),
+                           FULL, word):
+                    b.act(moment_of(OWN + FULL, on), greedy=True)
+
+    def due(question, said=()):
+        b.reset()
+        for on in (*question, *([OWN + w for w in said] or [OWN + 21]), FULL):
+            b.act(moment_of(OWN + FULL, on), greedy=True)
+        b.stimulus(np.zeros((1, OWN + FULL)))
+        value = b.longterm.stores[0].values[int(b.longterm.read_slots[0, 0])]
+        return np.flatnonzero(value).tolist(), b.longterm.named is not None
+
+    for name in range(6):
+        tell((name, 19, 20), only=0)
+    for i in range(108):  # who is a "he" is nowhere said
+        name, does = i % 6, i // 6
+        tell((SHE if name > 2 else HE, 9 + does % 2, 11 + does // 2 % 3, 14 + does // 6),
+             (name, 19, 20), only=0)
+    tell((1, 18, 20))
+    tell((HE, 8, 17), (1, 18, 20))
+    b = cd.Brain.load(b.save(tmp_path / "named.npz"))
+    assert b.describe()["genes"]["longterm_named"] is True
+    assert due((1, 8)) == ([1], True)
+    assert due((1, 8), (1,)) == ([8], True)
+    assert due((8, 17)) == ([HE], False)  # nobody is named
+    with pytest.raises(ValueError, match="longterm_unsaid"):
+        told_brain(longterm_told=0.9, longterm_named=True)

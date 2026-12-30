@@ -1364,6 +1364,16 @@ class LongTermRecords:
     latest it said, or, where that is said already, the first one not said. Which word begins and
     where the order turns is for the synapses to learn; the names come from the record.
 
+    **A name for "he" and "she" (``named``, with ``unsaid``).** Where the word due only stands in
+    for somebody the question names, the read gives the name instead, word by word from the
+    statement before that says it, and then goes on behind the word. A word stands in for others
+    if, among the entries told before that are rarer than it and heard often enough to tell
+    (``KNOWN`` expected), at least ``NAMES`` suit it and as many do not: "he" follows men and not
+    women, "the" follows both. A word that does not suit the name is left as it is, for then the
+    statement is about somebody else. After a read that gave a name, ``named`` is the record of the
+    word it stands for, else None; from there on the caller lets the brain repeat what it has said,
+    as for ``unsaid``.
+
     ``weighing`` False leaves out ``alike``, ``told`` and ``unsaid``, for a caller that tells many
     statements in a row and needs no answer meanwhile.
     """
@@ -1399,6 +1409,13 @@ class LongTermRecords:
     SURE: ClassVar[float] = 1.5
     COMMON: ClassVar[float] = 3.0
     ODD: ClassVar[float] = 0.5
+    # with ``named``: how often a word must be expected after an entry, how many entries it must
+    # suit and not suit, how much more often than an entry it is told, and the weight, as a share
+    # of the question's heaviest, from which on an entry is part of a name
+    KNOWN: ClassVar[float] = 8.0
+    NAMES: ClassVar[int] = 3
+    RARER: ClassVar[int] = 4
+    PART: ClassVar[float] = 0.3
 
     def __init__(
         self,
@@ -1428,6 +1445,7 @@ class LongTermRecords:
         alike: float = 0.0,
         told: float = 0.0,
         unsaid: bool = False,
+        named: bool = False,
     ) -> None:
         if strength and not fade:
             raise ValueError("longterm_strength reads the records' fade: it needs longterm_fade")
@@ -1468,6 +1486,9 @@ class LongTermRecords:
         if unsaid and not told:
             raise ValueError("longterm_unsaid knows a word it has said from the brain's own voice: "
                              "it needs longterm_told")
+        if named and not unsaid:
+            raise ValueError("longterm_named goes on behind a name by the words the brain has "
+                             "said: it needs longterm_unsaid")
         if own is not None and not rest:
             raise ValueError("longterm_own keeps the brain's own words out of the first read of a "
                              "chain: it needs longterm_rest")
@@ -1478,13 +1499,15 @@ class LongTermRecords:
         self.best, self.rest = bool(best), bool(rest)
         self.asked = bool(asked)
         self.alike, self.told = float(alike), float(told)
-        self.unsaid = bool(unsaid)
+        self.unsaid, self.naming = bool(unsaid), bool(named)
+        # with ``naming``: the record of the "he" or "she" that the latest read gave a name for
+        self.named: int | None = None
         self._latest: dict[int, int] = {}  # each stream's latest word heard in its own voice
         self.weighing = True  # with ``alike`` or ``told``: whether reads weigh them
         # with ``told``: the entry of a heard one in the brain's own voice, and the statements of
         # each stream that hold such entries, with what does not suit each
         self.voiced: dict[int, int] = {}
-        self._before: dict[int, tuple[Any, list[Any], dict[int, np.ndarray]]] = {}
+        self._before: dict[int, tuple[Any, list[Any], dict[Any, Any]]] = {}
         self._beside: dict[int, _Beside] = {}  # each stream's entries side by side (``kin``)
         self.counting = True  # with ``asked``: whether a question heard now is counted
         self.own = None if own is None else int(own)
@@ -2115,6 +2138,102 @@ class LongTermRecords:
         about = int(outside[int(np.argmin(np.where(weight > 0, weight, np.inf)))])
         return self._read_distinct(row, np.array([about]), exclude=slots)
 
+    def _company(self, row: int, word: int) -> dict[int, tuple[float, int]]:
+        """How often ``word`` is expected and told in the statements that had each entry told
+        before."""
+        self._unsuited(row, next(iter(self.voiced.values())))
+        _, statements, known = self._before[row]
+        if ("company", word) not in known:
+            times: dict[int, int] = {}
+            after: dict[int, int] = {}
+            every = 0
+            for said, before in statements:
+                told = bool((said == word).any())
+                every += told
+                for voice in before:
+                    times[voice] = times.get(voice, 0) + 1
+                    after[voice] = after.get(voice, 0) + told
+            share = every / max(len(statements), 1)
+            known["company", word] = {v: (n * share, after[v]) for v, n in times.items()}
+        return known["company", word]
+
+    def _stands_in(self, row: int, word: int) -> bool:
+        """Whether many names suit the word and many others do not, as with "he" and "she"."""
+        postings = self._postings[row]
+        most = len(postings.get(word, ())) / self.RARER
+        heard = {voice: entry for entry, voice in self.voiced.items()}
+        rare = [told for voice, told in self._company(row, word).items()
+                if told[0] >= self.KNOWN and len(postings.get(heard[voice], ())) <= most]
+        suits = sum(told - due >= self.SURE * due ** 0.5 for due, told in rare)
+        return min(suits, sum(due - told >= self.SURE * due ** 0.5
+                              for due, told in rare)) >= self.NAMES
+
+    def _statement(self, row: int, slot: int) -> list[int]:
+        """The records of the statement that this one is of, in the order told."""
+        members, voices = self._members[row], set(self.voiced.values())
+
+        def told(s: int) -> tuple[set[int], set[int]]:
+            held = set(members[s].tolist())
+            return held - self.own_entries, held & voices
+
+        this = told(slot)
+        rarest = min(this[0], key=lambda e: len(self._postings[row][e]))
+        return sorted((s for s in self._postings[row][rarest] if told(s) == this),
+                      key=lambda s: float(self.stamps[row, s]))
+
+    def _by_name(self, row: int, cue: np.ndarray, goes_on: bool) -> int:
+        """Where the word due only stands in for somebody the question names: the record of the
+        name, in the statement before that says it, and after the name what follows; else -1.
+        ``goes_on``: the brain repeats what it has said, a name among it."""
+        spoken = np.isin(cue, list(self.own_entries))
+        slot = self._read_distinct(row, cue[~spoken] if goes_on else cue)
+        if slot < 0:
+            return -1
+        members = self._members[row]
+        held, weight = set(members[slot].tolist()), self.weights(row, cue)
+        name = {e for e, w, own in zip(cue.tolist(), weight, spoken, strict=True)
+                if not own and w >= self.PART * weight.max() and e not in held
+                and self.voiced.get(e) in held}
+        if not name:
+            return -1
+        slots = self._statement(row, slot)
+        words = [self.said(row, s) for s in slots]
+        at = (next((i for i, e in enumerate(words) if self._stands_in(row, e)), -1) if goes_on
+              else slots.index(slot) if self._stands_in(row, self.said(row, slot)) else -1)
+        if at < 0:
+            return -1
+        run = self._name(row, name, held)
+        company = self._company(row, words[at])
+        told = [company.get(self.voiced[self.said(row, s)], (0.0, 0)) for s in run]
+        if not run or any(due >= self.COMMON and times < 0.8 * due for due, times in told):
+            return -1  # "he" is not said of Laura: the statement is about somebody else
+        self.named = slots[at]
+        if not goes_on:
+            return run[0]
+        led = [s for s in slots if np.isin(cue[spoken], members[s]).any()]
+        if led:
+            return led[0]  # the brain's last two words lead on in the statement itself
+        order = [*slots[:at], *run, *slots[at + 1:]]
+        voices = [self.voiced.get(self.said(row, s), -1) for s in order]
+        return next((after for voice, after in zip(voices, order[1:], strict=False)
+                     if voice == self._latest.get(row)), -1)
+
+    def _name(self, row: int, name: set[int], held: set[int]) -> list[int]:
+        """The records of the entries of ``name`` that stand together in the statement told before
+        the one that holds ``held``."""
+        slots = sorted({s for e in name for s in self._postings[row].get(e, ())
+                        if self.said(row, s) == e}, key=lambda s: float(self.stamps[row, s]))
+        for start in slots:
+            told = self._statement(row, start)
+            voices = {self.voiced.get(self.said(row, s), -1) for s in told}
+            if len(voices - held) > 1:  # a mark such as the full stop is not told again
+                continue
+            last = told.index(start)
+            while last + 1 < len(told) and self.said(row, told[last + 1]) in name:
+                last += 1
+            return told[told.index(start):last + 1]
+        return []
+
     def _unsaid(self, row: int, cue: np.ndarray, said: set[int]) -> int:
         """In the statement that answers the cue, the record of the word after the latest one said;
         where that is ``said`` already, of the first word that is not. -1 where all are."""
@@ -2140,8 +2259,14 @@ class LongTermRecords:
         """Each head's record with ``own``: the answering record, then the one before it."""
         self.linked.pop(row, None)
         silent = [-1] * (self.heads - 1)
+        self.named = None
         if self.unsaid and self.weighing:
             repeated = np.isin(cue, list(self.voiced.values()))
+            if self.naming:
+                slot = self._by_name(row, cue[~repeated], bool(repeated.any()))
+                if slot >= 0:
+                    return [slot, *silent]
+                self.named = None
             if repeated.any():
                 return [self._unsaid(row, cue[~repeated], set(cue[repeated].tolist())), *silent]
         one = [self._read_distinct(row, cue), *silent]
@@ -2501,6 +2626,8 @@ class LongTermRecords:
             out["told"] = self.told
         if self.unsaid:
             out["unsaid"] = True
+        if self.naming:
+            out["named"] = True
         if self.attention is not None:
             out["attention"] = self.attention
         if self.motor:
