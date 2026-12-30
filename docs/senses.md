@@ -320,12 +320,16 @@ chooses what the cortex reads:
 | --- | --- | --- |
 | `"code"` (the founder) | the code: the sensory region is the code | senses whose meaning lies in what is on together: words, things named |
 | `"both"` (opt-in) | the code, and the observation itself in a region of its own, `observation`, one neuron per input, which projects into the first module beside the code | a body that acts on the geometry of its senses and keeps records or names keyed on the code |
-| `"observation"` (opt-in) | the observation itself, as a brain without a code reads it; the code keys the memories alone, as on an image brain | a wide observation whose code serves to bound the memories' keys |
+| `"observation"` (opt-in) | the observation itself, as a brain without a code reads it; the code keys the memories alone, as on an image brain | a wide observation whose code serves to bound the memories' keys; a held message or long-term records beside records of bound moments |
 
 Every memory keys on the code whichever the cortex reads: the recall memory, the associative
 store, records of bound moments, and with `"code"` and `"both"` a held message and the long-term
-records keyed on it, which hear the sensory region's code (`"observation"` refuses a held
-message, which would hear the observation itself). The heard history hears what the sensory
+records keyed on it, which hear the sensory region's code. With `"observation"` they hear the
+observation itself, as in a brain without a code: channels named to them (`message_boundary`,
+`longterm_turn`, `longterm_own`) are the observation's own, where beside a coded sensory region
+they are units of the code. So a brain that hears words one by one can keep
+[records of bound moments](memory.md#records-of-bound-moments-opt-in), which need a code, beside
+long-term records of what it was told. The heard history hears what the sensory
 region holds (the code with `"code"` and `"both"`, the observation with `"observation"`). The brain with
 `cortex_reads="both"` is the brain with the code plus the `observation` region and its one
 projection into the first module, at the sensory scale (`scales={"sensory": ...}`), drawn after
@@ -373,7 +377,7 @@ the feature `cortex_reads`; `describe()` names it under the
 layout's `code` as `cortex` and under the genes. `grow` keeps it, and `graft` carries the
 `observation` region between brains that hold it. Refused with `ValueError`: a value other than
 the three, `cortex_reads` other than `"code"` without `code=units`, beside a learned code, on an
-image brain, and beside a trained module, and `"observation"` beside a held message; `Lives`
+image brain, and beside a trained module; `Lives`
 refuses it as it refuses a code, and `grow` and `retune` refuse to change it. A custom anatomy
 reads both with a population named `observation` of one neuron per input
 (`Genome.composed(..., cortex_reads="both")` lays it out), which is driven only with

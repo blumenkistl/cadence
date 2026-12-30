@@ -240,14 +240,76 @@ def test_cortex_reads_is_refused_where_it_reads_nothing(options, match):
         cd.Brain.compose(actions=3, cortex_reads=reads, **options)
 
 
-def test_a_held_message_hears_the_code_and_is_refused_beside_the_observation():
-    both = cd.Brain.compose(inputs=40, actions=3, code=64, cortex_reads="both", message=24,
-                            message_boundary=39, message_boundary_holds=True, longterm=8, seed=0,
-                            backend="cpu")
+def test_a_held_message_hears_what_the_sensory_region_holds():
+    settings = {"inputs": 40, "actions": 3, "message": 24, "message_boundary": 39,
+                "message_boundary_holds": True, "longterm": 8, "seed": 0, "backend": "cpu"}
+    both = cd.Brain.compose(code=64, cortex_reads="both", **settings)
     assert both.message.inputs == 64 and len(both.connectome.populations["longterm"]) == 64
-    with pytest.raises(ValueError, match='compose the brain with cortex_reads="both"'):
-        cd.Brain.compose(inputs=40, actions=3, code=64, cortex_reads="observation", message=24,
-                         seed=0, backend="cpu")
+    # with the observation itself: the held message and the records of the brain without a code
+    plain = cd.Brain.compose(**settings)
+    seen = cd.Brain.compose(code=64, cortex_reads="observation", **settings)
+    assert seen.message.inputs == 40 and len(seen.connectome.populations["longterm"]) == 40
+    rng = np.random.default_rng(2)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for t in range(12):
+            x = rng.random((1, 40))
+            x[0, 39] = float(t % 3 == 2)
+            for brain in (plain, seen):
+                brain.act(x, greedy=True)
+    assert np.array_equal(seen.message.trace, plain.message.trace) and seen.message.trace.any()
+    left, right = (brain.longterm.stores[0].arrays() for brain in (plain, seen))
+    assert plain.longterm.stores[0].count > 0
+    for name, record in left.items():
+        assert np.array_equal(record, right[name]), name
+
+
+TOLD, NAMED, TURN = 24, 8, 23
+
+
+def teller() -> cd.Brain:
+    """A brain told things word by word that also keeps what it sees and hears named together."""
+    return cd.Brain.compose(
+        senses={"heard": TOLD, "eyes": NAMED}, actions=4, code=64, bound=32,
+        cortex_reads="observation", message=48, longterm=32, longterm_turn=TURN,
+        longterm_fade=False, longterm_distinct=0.1, longterm_match=0.5, longterm_best=True,
+        modules=(24,), seed=1, backend="cpu")
+
+
+def word(*units: int) -> np.ndarray:
+    row = np.zeros((1, TOLD))
+    row[0, list(units)] = 1.0
+    return row
+
+
+def test_records_of_bound_moments_live_beside_long_term_records(tmp_path):
+    brain = teller()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for name in range(3):  # a thing seen as it is named
+            brain.reset()
+            brain.act({"heard": word(name, name + 4), "eyes": np.eye(NAMED)[[name]]}, greedy=True)
+        for subject, fact in ((10, 16), (11, 17)):  # told: the subject, the turn, the fact
+            brain.reset()
+            for heard in (word(subject), word(TURN), word(fact)):
+                brain.act(heard_only(heard), greedy=True)
+        path = brain.save(tmp_path / "teller.npz")
+        for mind in (brain, cd.Brain.load(path, backend="cpu")):
+            for name in range(3):
+                back = mind.complete({"heard": word(name, name + 4)})["eyes"]
+                assert int(np.argmax(back)) == name and back.any()
+            for subject, fact in ((10, 16), (11, 17)):
+                mind.reset()
+                mind.act(heard_only(word(subject)), greedy=True)
+                mind.act(heard_only(word(TURN)), greedy=True)
+                mind.act(heard_only(word()), greedy=True)
+                told = mind.basal_ganglia.state.activation[0, mind.connectome.populations["longterm"]]
+                assert int(np.argmax(told)) == fact and told[fact] > 0.0
+
+
+def heard_only(row: np.ndarray) -> np.ndarray:
+    """The whole width, so that nothing seen before is brought back beside it."""
+    return np.hstack([row, np.zeros((1, NAMED))])
 
 
 def test_unset_is_the_founder():

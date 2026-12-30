@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- **`cortex_reads="observation"` beside a held message** (opt-in). It was refused; now a held
+  message and its long-term records hear the observation itself, as in a brain without a code,
+  while the code keys the other memories. A brain told sentences word by word can so keep records of
+  bound moments, which need a code, beside its long-term records. Every other brain is as it was
+  ([what the cortex reads](docs/senses.md#what-the-cortex-reads)).
+
 ### Documentation
 
 - **A moment of `live` that learns is `learn` and a sampled `act`** (#448). `live`'s docstring and

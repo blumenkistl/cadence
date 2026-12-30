@@ -70,9 +70,6 @@ REFUSED = [
     # attention=True reads a window of two events, which a slot's strength does not hold
     ({"code": "learned", "recall": "strength"}, "strength"),
     # a held message hears the sensory region, which holds the observation itself
-    ({"cortex": "observation", "message": "on"}, "message"),
-    ({"cortex": "observation", "longterm": "records"}, "message"),
-    ({"cortex": "observation", "longterm": "strength"}, "message"),
 ]
 
 
