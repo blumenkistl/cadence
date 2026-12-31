@@ -5420,6 +5420,14 @@ class Brain:
         self._bound_given = (filled.copy(), np.array(given, dtype=float))
         return filled
 
+    def _scene_given(self, x: np.ndarray) -> np.ndarray:
+        """With ``bound_scene``, what the senses gave of the moment ``x``: a silent moment before
+        which a scene stays tells the long-term records nothing. Without it, ``x``."""
+        given = self._bound_given
+        if self.bound is None or not self.bound.scene or given is None:
+            return x
+        return given[1] if self._same(given[0], x) else x
+
     def _bound_hear(self, x: np.ndarray, acted: bool) -> None:
         """The moment ``x`` the streams lived joins the bound records: what the senses gave
         (not what the records brought back), under its code, with the moment's surprise; a
@@ -7770,7 +7778,8 @@ class Brain:
             )
         if self.longterm is not None:  # a turn held, a statement written
             self.longterm.hear(
-                self._heard(x, code), surprise=self._moment_surprise(len(x), self.longterm)
+                self._heard(self._scene_given(x), code),
+                surprise=self._moment_surprise(len(x), self.longterm),
             )
         if self.recall is not None:
             # the sensed moment joins the stream's slots
@@ -8408,7 +8417,8 @@ class Brain:
             # after the message: a turn it holds from this moment, or the moment after a turn
             # written where it says more than the record its key finds
             self.longterm.hear(
-                self._heard(x, code), surprise=self._moment_surprise(len(x), self.longterm)
+                self._heard(self._scene_given(x), code),
+                surprise=self._moment_surprise(len(x), self.longterm),
             )
         if self.recall is not None:
             # the moment acted on joins the stream's slots, with ``recall_action`` with the

@@ -12,7 +12,8 @@
 - **A scene that stays, and a stricter read of the bound records** (opt-in, with `bound=records`).
   With `bound_scene=("eyes",)` what a moment saw of those senses, or its records brought back,
   stays before the brain until something newer takes its place or the episode ends, so words heard
-  one by one add up to the moment their things make when seen. `bound_match`, `bound_heads` and
+  one by one add up to the moment their things make when seen. The long-term records hear only what
+  the senses gave. `bound_match`, `bound_heads` and
   `bound_most` set how near a record must lie, how many are asked and what share must agree. Unset,
   every brain is as it was ([a scene that stays](docs/memory.md#a-scene-that-stays)).
 

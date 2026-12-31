@@ -133,3 +133,33 @@ def test_unset_the_brain_is_as_it_was():
 def test_refused_by_name(options, says):
     with pytest.raises(ValueError, match=says):
         compose(**options)
+
+
+def test_a_scene_that_stays_tells_the_long_term_records_nothing():
+    """The silent moment after a turn is the brain's own to speak in: what still stands before it
+    was not told, and a statement is written as it was heard."""
+    turn = 24 + 32
+    brain = Brain.compose(
+        senses={"eyes": EYES, "ear": 33}, actions=3, modules=(24,), code=512, bound=256, seed=0,
+        backend="cpu", bound_scene=("eyes",), **STRICT, cortex_reads="observation", message=64,
+        longterm=128, longterm_turn=turn, longterm_distinct=0.1,
+    )
+
+    def ear(word: int | None = None) -> np.ndarray:
+        return np.zeros((1, 33)) if word is None else np.c_[WORDS[[word]], 0.0]
+
+    for shape in range(4):
+        for stuff in range(4):
+            brain.reset()
+            brain.act({"eyes": eyes(shape, stuff), "ear": ear(shape)}, greedy=True)
+    assert brain.longterm.counts["writes"] == 0
+    due = np.eye(33)[[32]]
+    for then, writes in ((None, 0), (3, 1)):
+        brain.reset()
+        brain.act({"ear": ear(2)}, greedy=True)
+        assert held(brain).any()
+        brain.act({"ear": due}, greedy=True)
+        brain.act({"ear": ear(then)}, greedy=True)
+        assert brain.longterm.counts["writes"] == writes
+    value = brain.longterm.stores[0].values[0]
+    assert np.count_nonzero(value) == 4  # the word told, and no picture with it

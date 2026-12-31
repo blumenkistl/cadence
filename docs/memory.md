@@ -2407,7 +2407,7 @@ moment, and the next moment is another. With `bound_scene=("eyes",)`, declared s
 a moment saw of these senses or its records brought back stays in the fields the next moments leave
 silent, until something newer takes a field's place or the episode ends (`reset`, a `done` row). "A
 cup", then "red", so leave a red cup before the brain, as if it saw one. A record still holds only what the
-senses gave, an observation given as one row of numbers instead of senses by name is not completed (its
+senses gave, the long-term records hear and write only that (a silent moment after the turn writes nothing), an observation given as one row of numbers instead of senses by name is not completed (its
 moment leaves the scene as it is), `predict` reads no scene, `imagine` reads it and changes nothing, and a checkpoint keeps
 it. A word should then bring back only what it always meant: by the founders a field comes back
 where more than .3 of the 8 nearest records agree, so the word for a form often brings a chance
