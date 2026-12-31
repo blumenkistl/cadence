@@ -172,8 +172,10 @@ LONGTERM_FORMAT = "cadence-brain/4"
 # question selects and weighs, ``compose(question=sense)``, which a reader without it would
 # answer from every question's words) and ``paid_keys`` (a journal of paid acts keyed on the
 # recall memory's key of each moment, ``recall_consolidation``, whose rows a reader that matches
-# moments bit for bit would read otherwise) and ``memory_trust`` (an episodic vote whose reads
-# count by the trust the brain has learned in them, ``memory_choice``, #432).
+# moments bit for bit would read otherwise), ``bound_scene`` and ``bound_read`` (bound records
+# whose scene stays through an episode, and whose read is set otherwise than the class's) and
+# ``memory_trust`` (an episodic vote whose reads count by the trust the brain has learned in them,
+# ``memory_choice``, #432).
 FEATURES_FORMAT = "cadence-brain/5"
 FEATURES = frozenset(
     {"strength", "heads", "recall_strength", "surprise", "map", "bound", "cortex_reads",
@@ -181,7 +183,7 @@ FEATURES = frozenset(
      "recall_importance", "recall_sense", "recall_cache", "bound_learned_code",
      "bound_question", "paid_keys", "memory_trust", "own_voice",
      "asked", "alike", "told", "unsaid",
-     "named", "talked"}
+     "named", "talked", "bound_scene", "bound_read"}
 )
 # A memory's group in BRAIN_FORMAT and the prefix the reader validates its arrays under; the
 # episodic memory's arrays are the context store's and the stream's (``_flat_layout``).
@@ -224,7 +226,7 @@ _STREAM_RECORDS = (
     "_prepared",
     "last_learning",
     "_last_settlement", "_lived", "_last_arousal", "_acted", "_awaiting", "_forecast_read",
-    "_episode_moments", "_episode_told",
+    "_episode_moments", "_episode_told", "_scene",
 )
 # The moments a replayed episode reaches without a recall memory: as many as the founder
 # memory keeps slots (with one, its ``capacity``).
@@ -299,6 +301,27 @@ def _moment_of_life(method: _Operation) -> _Operation:
 
     @wraps(method)
     def lived(self: Brain, *args: Any, **kwargs: Any) -> Any:
+        if self._scene is None:
+            return moment(self, *args, **kwargs)
+        # an ended episode's scene is gone before the next one's first moment is completed;
+        # an outcome refused with its feedback still pending leaves it
+        done = kwargs.get("done")
+        if method.__name__ == "learn" and len(args) > 1:
+            done = args[1]
+        ended = np.asarray(False if done is None else done)
+        scene = self._scene
+        if ended.dtype != np.bool_ or ended.shape != (len(scene),) or not ended.any():
+            return moment(self, *args, **kwargs)
+        pending, before = self.basal_ganglia._pending, self._lived
+        self._scene = np.where(ended[:, None], 0.0, scene)
+        try:
+            return moment(self, *args, **kwargs)
+        except BaseException:
+            if self.basal_ganglia._pending is pending and self._lived is before:
+                self._scene = scene
+            raise
+
+    def moment(self: Brain, *args: Any, **kwargs: Any) -> Any:
         if self._unplaced:  # before anything of this brain is held across the moment
             self._place_for(args[0] if args else kwargs.get("observations"))
         maturity = self.basal_ganglia.maturity
@@ -1155,7 +1178,7 @@ _CONSTRUCTION = frozenset({
     *(f"recall_{name}" for name in Recall.CONSTRUCTION_OPTIONS), "code", "cortex_reads",
     "learned_code", *(f"learned_code_{name}" for name in LearnedCode.GENES),
     "attention", "apical", "returns", "maturity", "tied", "trained", "surprise", "bound",
-    "voice", "question",
+    "voice", "question", "bound_scene", *(f"bound_{name}" for name in BoundRecords.READ),
 }) - set(RETIRED)
 # surprise reads each neuron's residual in float64 on the host (``NeuralGraph.residual``)
 _SURPRISE_HOST = (
@@ -2424,6 +2447,8 @@ def _saved_features(saved: Mapping[str, Any]) -> list[str]:
             out.append("bound_learned_code")
         if isinstance(saved["bound"], dict) and saved["bound"].get("question") is not None:
             out.append("bound_question")
+        out += [f"bound_{name}" for name in ("scene", "read")
+                if isinstance(saved["bound"], dict) and saved["bound"].get(name)]
     if "cortex_reads" in saved:
         out.append("cortex_reads")
     if saved.get("learning_credit") is True:
@@ -3891,6 +3916,8 @@ class Brain:
         # senses gave at the latest moment, before the records completed them
         self.bound: BoundRecords | None = None
         self._bound_given: tuple[np.ndarray, np.ndarray] | None = None
+        # with ``bound_scene``: what each stream's episode saw or brought back in those senses
+        self._scene: np.ndarray | None = None
         # surprise and the one focus it draws (``cadence.surprise``, #337; off unless given):
         # each neuron's residual at the start of the moment's settle, against the neuron's usual
         # residual. It reads the carried state under the moment's drive and changes nothing else.
@@ -4408,7 +4435,8 @@ class Brain:
                 "Brain.compose() needs inputs (or senses=) and actions: "
                 "Brain.compose(inputs=4, actions=2)"
             )
-        for name in ("bound", "voice", "question"):
+        for name in ("bound", "voice", "question", "bound_scene",
+                     *(f"bound_{gene}" for gene in BoundRecords.READ)):
             if options.get(name) is not None:
                 raise ValueError(
                     f"{name}= keeps records of what named senses hold together: compose the "
@@ -5120,6 +5148,9 @@ class Brain:
                 genes["voice"] = self.bound.heard
             if self.bound.question is not None:
                 genes["question"] = self.bound.question
+            if self.bound.scene:
+                genes["bound_scene"] = list(self.bound.scene)
+            genes.update({f"bound_{name}": value for name, value in self.bound.read.items()})
         populations = self.connectome.populations
         result = {
             "layout": {
@@ -5380,10 +5411,12 @@ class Brain:
 
     def _bound_complete(self, given: np.ndarray) -> np.ndarray:
         """``given`` rows completed by the brain's bound records: each field they leave silent
-        holds what the records bring back for the moment (``cadence.bound``). The rows the
+        holds what the records bring back for the moment (``cadence.bound``), else, for the
+        senses of the ``bound_scene``, what stays from the episode's moments before. The rows the
         senses gave are kept for the moment's own record."""
         assert self.bound is not None
-        filled = self.bound.complete(given, self._bound_codes(given))
+        filled = self.bound.stay(self.bound.complete(given, self._bound_codes(given)),
+                                 self._scene)
         self._bound_given = (filled.copy(), np.array(given, dtype=float))
         return filled
 
@@ -5395,6 +5428,9 @@ class Brain:
         assert held is not None
         given = self._bound_given
         rows = given[1] if given is not None and self._same(given[0], x) else x
+        if held.scene:
+            # an observation given as one row of numbers is not completed; the scene stays
+            self._scene = held.seen(held.stay(np.asarray(x, dtype=float), self._scene))
         held.hear(rows, self._bound_codes(rows), surprise=self._moment_surprise(len(x), held),
                   acted=acted, code_of=None if self.learned_code is None else self._bound_keyed)
 
@@ -9199,6 +9235,7 @@ class Brain:
         self._acted = None
         self._awaiting = None
         self._episode_moments, self._episode_told = [], np.zeros(0, dtype=np.int64)
+        self._scene = None
         if self.surprise is not None and self.orienting is not None and (
             not self._surprise_private
         ):
@@ -9321,6 +9358,10 @@ class Brain:
                 features.append("bound_learned_code")
             if self.bound.question is not None:
                 features.append("bound_question")
+            if self.bound.scene:
+                features.append("bound_scene")
+            if self.bound.read:
+                features.append("bound_read")
         # what the cortex reads, where a file must name it: beside the code, and in place of it
         # in a composed brain (a brain of an anatomy of its own that reads the observation is
         # the brain of code=units without inputs, which the formats before read)
@@ -9529,6 +9570,8 @@ class Brain:
         if self.bound is not None:  # records of bound moments: their settings and the store
             metadata["bound"] = self.bound.to_dict()
             data.update({f"bound/{name}": value for name, value in self.bound.arrays().items()})
+            if self._scene is not None:
+                data["bound/scene"] = self._scene.copy()
         if self.surprise is not None and self.orienting is not None:
             # what each neuron is used to, the latest surprise, the focus and the observations
             # of a moment in progress whose surprise is observed (#337)
@@ -10178,6 +10221,12 @@ class Brain:
                     meta["bound"], {name[len("bound/"):]: data[name] for name in data
                                     if name.startswith("bound/")})
                 result.bound.by_content = result.learned_code is not None
+                if "bound/scene" in data:
+                    scene = np.array(data["bound/scene"], dtype=float)
+                    if scene.ndim != 2 or scene.shape[1] != result.inputs or (
+                            not np.isfinite(scene).all()):
+                        raise ValueError("invalid saved bound records: scene")
+                    result._scene = scene
             elif any(name.startswith("bound/") for name in data):
                 raise ValueError("saved bound arrays require the bound records' record")
             if "surprise" in meta:  # what each neuron is used to, and the focus (#337)
@@ -10846,10 +10895,18 @@ def _compose_named(
     options = dict(options)
     records, voice = options.pop("bound", None), options.pop("voice", None)
     question = options.pop("question", None)
+    staying, strictness = _bound_genes(options)
     declared = None if senses is None else _declared_senses(senses)
     if records is not None or voice is not None or question is not None:
         declared = _bound_senses(declared, records, voice, layout.get("code"),
                                  layout.get("learned_code"), question)
+    if records is None and (staying or strictness):
+        raise ValueError("bound_scene, bound_match, bound_heads and bound_most say how the "
+                         "brain's records are read: compose it with bound=records too, such as "
+                         "bound=4096")
+    if any(name not in (declared or {}) for name in staying):
+        raise ValueError("bound_scene names declared senses: one or more of "
+                         + ", ".join(repr(name) for name in declared or {}))
     if declared is not None and inputs is not None:
         raise ValueError(
             "senses= declares the brain's inputs by name and inputs= counts them: pass one of "
@@ -10940,7 +10997,7 @@ def _compose_named(
         brain.bound = BoundRecords(
             named, int(brain.code_width), int(brain.inputs), records,
             voice=None if voice is None else _VOICE, heard=voice, seed=seed,
-            question=question,
+            question=question, scene=staying, read=strictness,
         )
         # under a learned code two events of one meaning share a key: a record is a moment
         # told again only where it holds what the moment holds
@@ -10949,6 +11006,33 @@ def _compose_named(
 
 
 _VOICE = "voice"  # the sense a brain with a voice hears what it says under
+
+
+def _bound_genes(options: dict[str, Any]) -> tuple[tuple[str, ...], dict[str, Any]]:
+    """``bound_scene`` and the genes of the records' read (``BoundRecords.READ``), taken out of
+    ``options`` and checked: the senses that stay, and the genes given."""
+    scene = options.pop("bound_scene", None)
+    names = () if scene is None else (scene,) if isinstance(scene, str) else tuple(scene)
+    if not all(isinstance(name, str) for name in names) or len(set(names)) != len(names):
+        raise ValueError("bound_scene names declared senses, each once, such as "
+                         "bound_scene=(\"eyes\",)")
+    read: dict[str, Any] = {}
+    for name in BoundRecords.READ:
+        value = options.pop(f"bound_{name}", None)
+        if value is None:
+            continue
+        if name == "heads":
+            if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1:
+                raise ValueError("bound_heads is how many of the nearest records are asked: "
+                                 "pass a positive integer, such as bound_heads=16")
+            read[name] = int(value)
+        elif isinstance(value, bool) or not isinstance(value, (int, float, np.number)) or (
+                not 0.0 <= value < 1.0):
+            raise ValueError(f"bound_{name} is a fraction from 0 to below 1, such as "
+                             f"bound_{name}={0.45 if name == 'match' else 0.7}")
+        else:
+            read[name] = float(value)
+    return names, read
 
 
 def _bound_senses(declared: dict[str, Any] | None, records: Any, voice: Any, code: Any,

@@ -56,7 +56,8 @@ def candidates() -> set[str]:
         }
     for prefix, members in cfg._FIELDS.items():
         out |= {f"{prefix}_{name}" for name in members}
-    out |= {"temperature", "recall_founder", "bound", "voice", "question", "learning", "reward",
+    out |= {"temperature", "recall_founder", "bound", "voice", "question",
+            "bound_scene", "bound_match", "bound_heads", "bound_most", "learning", "reward",
             "arousal"}
     out |= {f"recall_{name}" for name in Recall.founders()}
     for table in ("OPTIONS", "CONSTRUCTION", "CONSTRUCTION_OPTIONS", "RUNTIME"):
@@ -147,6 +148,10 @@ NOTES: dict[str, str] = {
     "teaching": '`"deep"` (`"founder"` with `recall=False`)',
     "trained": "unset (module names, module files or a map)",
     "bound": "unset (a count of records, with `senses=` and `learned_code=` or `code=`)",
+    "bound_scene": "unset (declared senses, with `bound=`)",
+    "bound_match": "unset (0.15, with `bound=`)",
+    "bound_heads": "unset (8, with `bound=`)",
+    "bound_most": "unset (0.3, with `bound=`)",
     "voice": "unset (a declared sense, with `bound=`)",
     "question": "unset (a declared sense, with `voice=`)",
     "code": "unset: the observation itself",
@@ -183,7 +188,8 @@ FAMILIES: tuple[tuple[str, str, str], ...] = (
     ),
     ("message message_", "the held message", "memory.md#held-message"),
     ("longterm longterm_", "long-term records", "memory.md#long-term-records"),
-    ("bound voice question", "records of bound moments",
+    ("bound bound_heads bound_match bound_most bound_scene voice question",
+     "records of bound moments",
      "memory.md#records-of-bound-moments-opt-in"),
     ("backend device precision dense_limit", "backends", "backends.md#which-backend-should-i-use"),
 )

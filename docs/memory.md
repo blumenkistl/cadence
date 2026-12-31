@@ -2401,6 +2401,22 @@ the brain's surprise counts as tellings; a record told past 8 tellings is kept f
 told once fades and is forgotten in time (the [strength law](#a-records-strength-opt-in) of
 `LongTermMemory(blend=True, keep=8, forget=...)`).
 
+<a id="a-scene-that-stays"></a>
+**A scene that stays.** What a word brings back is gone with the next word: the records complete a
+moment, and the next moment is another. With `bound_scene=("eyes",)`, declared senses by name, what
+a moment saw of these senses or its records brought back stays in the fields the next moments leave
+silent, until something newer takes a field's place or the episode ends (`reset`, a `done` row). "A
+cup", then "red", so leave a red cup before the brain, as if it saw one. A record still holds only what the
+senses gave, an observation given as one row of numbers instead of senses by name is not completed (its
+moment leaves the scene as it is), `predict` reads no scene, `imagine` reads it and changes nothing, and a checkpoint keeps
+it. A word should then bring back only what it always meant: by the founders a field comes back
+where more than .3 of the 8 nearest records agree, so the word for a form often brings a chance
+material too. `bound_match` (founder .15) is the least cosine of a record that is read, `bound_heads` (8) how
+many of the nearest are asked and `bound_most` (.3) the share that must agree. In one application's
+pilots .45, 16 and .7 left a word its own field and unknown words nothing; that is a measured choice
+for its spelling and its records, not a general default. Files of such brains save the features
+`bound_scene` and `bound_read`.
+
 **The key of a learned code.** With `learned_code=units` the records key on the code the region
 settles to on what the senses gave, from rest and without a context, so a moment reaches the
 records of moments that mean the same to the brain, not only those whose inputs overlap. Where the

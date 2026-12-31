@@ -162,7 +162,10 @@ The composed System 1 brain, with optional System 2 `observers` (experimental) i
   code of what it holds. `voice=sense` adds a sense `voice` of that declared sense's
   layout and lets `say` give what the records bind to a moment. `question=sense` names the
   declared sense that holds what the brain is asked: only the records asked that question answer
-  it, and the question weighs each field by how far its words tell that field apart. Refused by
+  it, and the question weighs each field by how far its words tell that field apart.
+  `bound_scene=senses` keeps what an episode saw or brought back in those senses until something
+  newer takes its place, and `bound_match`, `bound_heads` and `bound_most` set the records' read
+  ([a scene that stays](memory.md#a-scene-that-stays)). Refused by
   name: either option without named senses or a code, `voice` without `bound`, naming no
   declared sense or a sense with fields, a declared sense named `voice`, `question` without
   `voice` or naming no declared sense of one field, and `bound` that is not a positive integer
@@ -383,8 +386,9 @@ under the memory's settings), `surprise` for the brain's surprise
 whose sheet carries values or reads surprise, `bound` for records of bound moments (their
 settings under `bound` in the metadata and the store's arrays under `bound/`), with
 `bound_learned_code` beside it where they key on the learned code (`learned_code` in the
-metadata) and `bound_question` where a question selects their answers (`question` under
-`bound`), `paid_keys` for a journal of paid acts keyed on the recall memory's key of each moment
+metadata), `bound_question` where a question selects their answers (`question` under
+`bound`), `bound_scene` where a scene stays (`scene` under `bound`, the array `bound/scene`) and
+`bound_read` where their read is set (`read` under `bound`), `paid_keys` for a journal of paid acts keyed on the recall memory's key of each moment
 (`recall_consolidation`: `rest_keyed` and `rest_acts` in the metadata, the arrays under `rest/`),
 `memory_trust` for an episodic vote with a learned trust in each read (`memory_choice`, #432:
 `trust` `"learned"` under the memory's settings, the numbers in its array `trust`), and

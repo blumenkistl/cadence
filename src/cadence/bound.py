@@ -62,6 +62,10 @@ each moment where its senses meet. With ``bound`` it keeps records of its moment
   weight, or over the weight of the field of the moment asked about most where that is more,
   the question no field of it. A word paid once then answers its question of a thing that
   shares only the field asked about.
+- **A scene stays** (``scene``, senses by name; none by default): what a moment saw of them, or
+  its records brought back, stays before the brain in the fields the next moments leave silent,
+  until something newer takes a field's place or the episode ends. Words heard one by one so
+  add up to the one moment their things make when seen. A record holds only what the senses gave.
 - **A heard name draws the focus** (with a voice, ``surprise=True`` and a map with values):
   the records read by the heard sense alone bring back a thing's fields, and each thing on the
   map whose values hold more than half of them alike takes a salience of ``NAMED`` times their
@@ -145,12 +149,14 @@ class BoundRecords:
     NAMED = 8.0
     REVISE = 0.95
     KEEP = 8.0
+    READ = ("match", "heads", "most")  # what ``compose(bound_<name>=...)`` sets
     SKIP = ("space",)  # the map's read: the map is its own store
     strength = True  # the brain's surprise counts as tellings (``Brain._moment_surprise``)
 
     def __init__(self, named: Mapping[str, Any], key_width: int, inputs: int, capacity: int, *,
                  voice: str | None = None, heard: str | None = None, seed: int = 0,
-                 question: str | None = None) -> None:
+                 question: str | None = None, scene: tuple[str, ...] = (),
+                 read: Mapping[str, Any] | None = None) -> None:
         if isinstance(capacity, bool) or not isinstance(capacity, (int, np.integer)) or (
                 capacity < 1):
             raise ValueError(
@@ -168,6 +174,14 @@ class BoundRecords:
                 + ", ".join(repr(f) for f in self.fields
                             if voice is None or f != self._voice_field()))
         self.question = question
+        self.scene = tuple(scene)
+        # the columns of the senses whose content stays through an episode (``scene``)
+        self.staying = [span for field, span in self.fields.items()
+                        if field.split("/", 1)[0] in self.scene]
+        # the genes of the read this brain sets otherwise than the class (``READ``)
+        self.read = {} if read is None else dict(read)
+        for name, value in self.read.items():
+            setattr(self, name.upper(), value)
         self.inputs = int(inputs)
         self.store = LongTermMemory(
             int(key_width), self.inputs, self.capacity, cosine=True, revise=self.REVISE,
@@ -192,9 +206,15 @@ class BoundRecords:
 
     def settings(self) -> dict[str, Any]:
         """The records' construction: ``records``, the ``voice`` sense, the ``heard`` sense it
-        takes its format from, the ``seed`` of the store's address and the ``question`` field."""
-        return {"records": self.capacity, "voice": self.voice, "heard": self.heard,
-                "seed": self.seed, "question": self.question}
+        takes its format from, the ``seed`` of the store's address and the ``question`` field;
+        with them the senses of the ``scene`` and the genes of the ``read`` set apart."""
+        out: dict[str, Any] = {"records": self.capacity, "voice": self.voice,
+                               "heard": self.heard, "seed": self.seed, "question": self.question}
+        if self.scene:
+            out["scene"] = list(self.scene)
+        if self.read:
+            out["read"] = dict(self.read)
+        return out
 
     def to_dict(self) -> dict[str, Any]:
         """What a checkpoint's metadata keeps: the settings and the babbles drawn."""
@@ -217,7 +237,8 @@ class BoundRecords:
         try:
             out = cls(named, key_width, inputs, int(record["records"]),
                       voice=record.get("voice"), heard=record.get("heard"),
-                      seed=int(record.get("seed", 0)), question=record.get("question"))
+                      seed=int(record.get("seed", 0)), question=record.get("question"),
+                      scene=tuple(record.get("scene", ())), read=record.get("read"))
             out.draws = int(record.get("draws", 0))
             out.store.restore({name[len("store/"):]: np.asarray(value)
                                for name, value in arrays.items() if name.startswith("store/")})
@@ -340,6 +361,24 @@ class BoundRecords:
                 first, last = self.fields[field]
                 if not np.any(out[i, first:last]):
                     out[i, first:last] = part
+        return out
+
+    def stay(self, rows: np.ndarray, scene: np.ndarray | None) -> np.ndarray:
+        """``rows`` with each field of the ``scene`` senses they leave silent as the streams'
+        ``scene`` holds it: what an earlier moment of the episode saw or brought back."""
+        if scene is None or scene.shape != rows.shape:
+            return rows
+        out = rows.copy()
+        for first, last in self.staying:
+            silent = ~np.any(out[:, first:last], axis=1)
+            out[silent, first:last] = scene[silent, first:last]
+        return out
+
+    def seen(self, rows: np.ndarray) -> np.ndarray:
+        """The scene after a moment that held ``rows``: the staying fields, all else silent."""
+        out = np.zeros_like(rows)
+        for first, last in self.staying:
+            out[:, first:last] = rows[:, first:last]
         return out
 
     def recall(self, row: np.ndarray, code: np.ndarray) -> dict[str, np.ndarray]:
