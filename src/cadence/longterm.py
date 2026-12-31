@@ -1382,6 +1382,13 @@ class LongTermRecords:
     many records held the question alone equally well, and the share of the talk that the one read
     holds. Many records and a small share: the talk does not say which is meant.
 
+    **What the record lacks (``missing``, with ``distinct``).** "Is Paris the capital of Turkey?"
+    finds the statement that names Ankara, and a record's word alone does not tell that Paris is not
+    in it. A region of its own, ``longterm_missing``, holds the code of the question's words of
+    weight that the record read does not hold, nor the one it was chained from; it is silent where
+    they hold them all. A word no record holds weighs nothing and is not among them. What follows
+    from a word missing is for the synapses to learn.
+
     ``weighing`` False leaves out ``alike``, ``told``, ``unsaid`` and ``talked``, for a caller that
     tells many statements in a row and needs no answer meanwhile.
     """
@@ -1424,6 +1431,7 @@ class LongTermRecords:
     NAMES: ClassVar[int] = 3
     RARER: ClassVar[int] = 4
     PART: ClassVar[float] = 0.3
+    MISSING: ClassVar[str] = "longterm_missing"  # the region of ``missing``
 
     def __init__(
         self,
@@ -1455,6 +1463,7 @@ class LongTermRecords:
         unsaid: bool = False,
         named: bool = False,
         talked: float = 0.0,
+        missing: bool = False,
     ) -> None:
         if strength and not fade:
             raise ValueError("longterm_strength reads the records' fade: it needs longterm_fade")
@@ -1504,6 +1513,9 @@ class LongTermRecords:
         if talked and not unsaid:
             raise ValueError("longterm_talked hears the talk before a question in the brain's own "
                              "voice: it needs longterm_unsaid")
+        if missing and (distinct is None or attention is not None):
+            raise ValueError("longterm_missing holds the words of weight that a record lacks: it "
+                             "needs longterm_distinct, without longterm_attention")
         if own is not None and not rest:
             raise ValueError("longterm_own keeps the brain's own words out of the first read of a "
                              "chain: it needs longterm_rest")
@@ -1567,6 +1579,14 @@ class LongTermRecords:
                     f"value holds {self.value_width}"
                 )
             self.columns.append(_columns(neurons))
+        # with ``missing``: the region of what the read record lacks, on the message's units
+        self.missing: slice | np.ndarray | None = None
+        if missing:
+            neurons = np.asarray(populations.get(self.MISSING, ()), dtype=np.int64)
+            if len(neurons) != self.width:
+                raise ValueError(f"longterm_missing needs a {self.MISSING!r} population of "
+                                 f"{self.width} neurons; Brain.compose adds it")
+            self.missing = _columns(neurons)
         self.stores: list[LongTermMemory] = []
         # whether a store reads through an address (past ``direct`` slots): then the stores
         # are read one by one; and whether it reads by cosine
@@ -1816,6 +1836,8 @@ class LongTermRecords:
         self._streams(batch)
         for columns in self.columns:
             out[:, columns] = 0.0
+        if self.missing is not None:
+            out[:, self.missing] = 0.0
         self.read_slots[:] = -1
         if not self._private:
             self._delivered = []
@@ -1847,6 +1869,8 @@ class LongTermRecords:
                         self.read_slots[row, head] = slot
                         if self.strength and not self._private:  # used: deepened at hear
                             self._delivered.append((int(row), int(slot)))
+                if self.missing is not None:
+                    out[row, self.missing] = self.amplitude * self._lacking(int(row), cue, slots)
             self.counts["reads"] += 0 if self._private else len(rows)
             return out
         if self.batched:
@@ -1884,6 +1908,23 @@ class LongTermRecords:
                     self.read_slots[row, head] = slot
                     if self.strength and not self._private:  # used: deepened at hear
                         self._delivered.append((int(row), int(slot)))
+        return out
+
+    def _lacking(self, row: int, cue: np.ndarray, slots: list[int]) -> np.ndarray:
+        """The union of the codes of the question's words of weight that none of the records read
+        holds; nothing where none was read."""
+        assert self.distinct is not None
+        out = np.zeros(self.width)
+        read = [s for s in {*slots, self.linked.get(row, -1)} if s >= 0]
+        question = cue[~np.isin(cue, list(self.own_entries))]
+        if not read or not len(question):
+            return out
+        weight = self.weights(row, question)
+        lacking = weight >= max(self.distinct * float(weight.max()), 1e-12)
+        for slot in read:
+            lacking &= ~self._answered(row, question, slot)
+        for entry in question[lacking].tolist():
+            out = np.maximum(out, self._codes[entry])
         return out
 
     def _turn_slots(self, row: int, cue: np.ndarray) -> list[int]:
@@ -2690,6 +2731,8 @@ class LongTermRecords:
             out["named"] = True
         if self.talked:
             out["talked"] = self.talked
+        if self.missing is not None:
+            out["missing"] = True
         if self.attention is not None:
             out["attention"] = self.attention
         if self.motor:

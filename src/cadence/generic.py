@@ -183,7 +183,7 @@ FEATURES = frozenset(
      "recall_importance", "recall_sense", "recall_cache", "bound_learned_code",
      "bound_question", "paid_keys", "memory_trust", "own_voice",
      "asked", "alike", "told", "unsaid",
-     "named", "talked", "bound_scene", "bound_read"}
+     "named", "talked", "missing", "bound_scene", "bound_read"}
 )
 # A memory's group in BRAIN_FORMAT and the prefix the reader validates its arrays under; the
 # episodic memory's arrays are the context store's and the stream's (``_flat_layout``).
@@ -1159,6 +1159,8 @@ _LONGTERM_FOUNDERS: dict[str, Any] = {
     "named": False,
     # what all of the talk before a question counts beside the question; 0 hears no talk
     "talked": 0.0,
+    # a region of its own holds the question's words of weight that the record read lacks
+    "missing": False,
 }
 # The sizes of the address of pairs where ``longterm_pairs`` builds one, constants: the one point
 # a brain was read at (benchmarks/memory_scale, the fifth declaration, #310).
@@ -1241,7 +1243,7 @@ def _longterm_genes(longterm: Any, genes: Mapping[str, Any]) -> dict[str, Any]:
     if out["told"] and (out["own"] is None or out["attention"] is not None or out["strength"]):
         raise ValueError("longterm_told reads what the brain repeats in its own voice: it needs "
                          "longterm_own, without longterm_attention or longterm_strength")
-    for name in ("unsaid", "named"):
+    for name in ("unsaid", "named", "missing"):
         if not isinstance(out[name], (bool, np.bool_)):
             raise ValueError(f"longterm_{name} must be boolean")
         out[name] = bool(out[name])
@@ -1258,6 +1260,9 @@ def _longterm_genes(longterm: Any, genes: Mapping[str, Any]) -> dict[str, Any]:
     if out["unsaid"] and not out["told"]:
         raise ValueError("longterm_unsaid knows a word it has said from the brain's own voice: it "
                          "needs longterm_told")
+    if out["missing"] and (out["distinct"] is None or out["attention"] is not None):
+        raise ValueError("longterm_missing holds the words of weight that a record lacks: it needs "
+                         "longterm_distinct, without longterm_attention")
     if out["own"] is not None:
         out["own"] = _count("longterm_own", out["own"], low=1)
         if not out["rest"]:
@@ -2164,6 +2169,8 @@ def _validate_longterm_state(
     for name in LongTermRecords.ports(settings["heads"]):
         if len(populations.get(name, ())) != sensory:
             raise ValueError("saved long-term records need one neuron per input on every port")
+    if settings["missing"] and LongTermRecords.MISSING not in populations:
+        raise ValueError("saved long-term records need the region of what a record lacks")
     since = data.get("longterm/since")
     slots = data.get("longterm/read_slots")
     if (
@@ -2479,6 +2486,8 @@ def _saved_features(saved: Mapping[str, Any]) -> list[str]:
         out.append("named")
     if isinstance(records, dict) and records.get("talked"):
         out.append("talked")
+    if isinstance(records, dict) and records.get("missing"):
+        out.append("missing")
     if isinstance(recalled, dict) and bool(recalled.get("strength")):
         out.append("recall_strength")
     if isinstance(recalled, dict) and bool(recalled.get("key_norm")):
@@ -3129,6 +3138,18 @@ def _layout(
                 projections.append(
                     Projection(name, "motor", scale=longterm["motor"], reciprocal=False)
                 )
+        if longterm["missing"]:
+            # after them all: the brain without the option plus one region on the message's units,
+            # read as the heads' regions are
+            lacking = LongTermRecords.MISSING
+            regions.append(Region(lacking, messaged["units"]))
+            projections.append(
+                Projection(lacking, "association", scale=_RECALL_SCALE, reciprocal=False)
+            )
+            if longterm["motor"]:
+                projections.append(
+                    Projection(lacking, "motor", scale=longterm["motor"], reciprocal=False)
+                )
     if reads == "both":
         # Appended last, after every memory: the brain whose cortex reads both is the brain whose
         # cortex reads the code plus one neuron per input, which holds the observation itself,
@@ -3729,7 +3750,7 @@ class Brain:
                 own=kept_records["own"], asked=kept_records["asked"],
                 alike=kept_records["alike"], told=kept_records["told"],
                 unsaid=kept_records["unsaid"], named=kept_records["named"],
-                talked=kept_records["talked"],
+                talked=kept_records["talked"], missing=kept_records["missing"],
             )
         # The index memory of the stream's moments. Populations named ``recall`` and ``next``
         # without ``recall=True`` are ordinary ones: an instrument may name and drive its own.
@@ -5108,6 +5129,8 @@ class Brain:
                 genes["longterm_named"] = True
             if kept.talked:
                 genes["longterm_talked"] = kept.talked
+            if kept.missing is not None:
+                genes["longterm_missing"] = True
             if kept.attention is not None:
                 genes["longterm_attention"] = kept.attention
             if kept.motor:
@@ -9393,6 +9416,8 @@ class Brain:
             features.append("named")
         if self.longterm is not None and self.longterm.talked:
             features.append("talked")
+        if self.longterm is not None and self.longterm.missing is not None:
+            features.append("missing")
         if self.longterm is not None and (
                 self.longterm.attention is not None or self.longterm.motor):
             features.append("heads")

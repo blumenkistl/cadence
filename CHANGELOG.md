@@ -17,6 +17,11 @@
   `bound_most` set how near a record must lie, how many are asked and what share must agree. Unset,
   every brain is as it was ([a scene that stays](docs/memory.md#a-scene-that-stays)).
 
+- **What a record lacks** (`longterm_missing=True`, opt-in, with `longterm_distinct`). A region of
+  its own holds the question's words of weight that the long-term record read does not hold, so a
+  brain can learn to answer whether a statement agrees with what it remembers. Unset, every brain is
+  as it was ([long-term records](docs/memory.md#long-term-records)).
+
 ### Documentation
 
 - **A moment of `live` that learns is `learn` and a sampled `act`** (#448). `live`'s docstring and

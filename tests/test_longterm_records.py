@@ -1093,3 +1093,42 @@ def test_a_question_goes_on_with_the_talk_before_it(tmp_path):
     assert np.flatnonzero(value).tolist() == [17]
     with pytest.raises(ValueError, match="longterm_unsaid"):
         told_brain(longterm_told=0.9, longterm_talked=0.2)
+
+
+def test_what_a_question_says_and_the_record_lacks_stands_on_a_region_of_its_own(tmp_path):
+    """Asked whether a thing has a value, the read finds the thing; another thing's value in the
+    question is on ``longterm_missing``, and nothing where the record holds every word."""
+    plain = told_brain(longterm_told=0.9)
+    b = told_brain(longterm_told=0.9, longterm_missing=True, longterm_motor=0.05)
+    region = b.connectome.populations["longterm_missing"]
+    assert len(region) == b.message.units
+    assert "longterm_missing" not in plain.connectome.populations
+
+    def hear(brain, *moments):
+        brain.reset()
+        for on in moments:
+            brain.act(moment_of(OWN + FULL, on), greedy=True)
+
+    for name in range(4):
+        hear(b, name, 8, 11 + name, FULL, 11 + name)
+    b = cd.Brain.load(b.save(tmp_path / "missing.npz"))
+    assert b.describe()["genes"]["longterm_missing"] is True
+    for name in range(4):
+        for value in range(4):
+            hear(b, name, 8, 11 + value, FULL)
+            held = b.stimulus(np.zeros((1, OWN + FULL)))[0, region]
+            lacking = np.zeros(b.message.units)
+            if name != value:
+                read = b.longterm._members[0][int(b.longterm.read_slots[0, 0])]
+                one, other = (b.longterm.entry(b.longterm.message.code(moment_of(OWN + FULL, on))[0])
+                              for on in (name, 11 + value))
+                assert (one in read) != (other in read)
+                lacking = np.asarray(b.longterm._codes[one if other in read else other], dtype=float)
+            assert np.array_equal(held > 0, lacking > 0)
+    before = b.longterm.counts["writes"]
+    b.act(np.zeros((1, OWN + FULL)), greedy=True)
+    assert b.longterm.counts["writes"] == before
+    hear(b, 9)
+    assert not b.stimulus(np.zeros((1, OWN + FULL)))[0, region].any()  # before a turn
+    with pytest.raises(ValueError, match="longterm_distinct"):
+        cd.Brain.compose(8, 2, message=32, longterm=16, longterm_turn=7, longterm_missing=True)
