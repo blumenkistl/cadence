@@ -4917,7 +4917,17 @@ class Brain:
         slots where a memory is laid out per action (``recall_action``, ``recall_tokens``,
         ``memory_choice``) or would join a deep brain's apical pool; tied synapses and rates set by
         hand. See ``docs/grow.md``.
+
+        ``association=n``, alone, adds ``n`` neurons to the association region of any composed
+        brain without observers, an apical pool, a learned code, learned fields, tied synapses or
+        an episodic memory; a held message, long-term and bound records, frozen synapses and
+        rates set by hand are carried. The new neurons, and their working trace, hear what the
+        region hears from the start; what they tell the motor and the neurons the brain had starts
+        at zero, so the grown brain settles to the same answers within rounding and the settle's
+        tolerance. A new synapse steps at the largest rate of its projection.
         """
+        if "association" in parts:
+            return _widen(self, parts)
         if self.message is not None:
             raise ValueError("a brain with a message is not grown in this version")
         if self.bound is not None:
@@ -10414,6 +10424,109 @@ def _grow(brain: Brain, settings: Mapping[str, Any]) -> Brain:
         return result
 
 
+def _widen(brain: Brain, parts: Mapping[str, Any]) -> Brain:
+    """``brain`` with a wider association region (``Brain.grow(association=n)``)."""
+    import tempfile
+
+    from .checkpoint import _write
+
+    added = parts["association"]
+    if len(parts) > 1:
+        raise ValueError("association grows alone: grow the other parts in a call of their own")
+    if isinstance(added, bool) or not isinstance(added, (int, np.integer)) or added < 1:
+        raise ValueError("association=n adds n neurons, a positive integer")
+    for present, what in (
+        (bool((brain._composition or {}).get("observers")), "observers"),
+        (brain.brain.apical is not None, "an apical compartment"),
+        (brain.learned_code is not None, "a learned code"),
+        (brain.fields is not None, "learned fields"),
+        (bool(brain.tied) or brain.learner.tie_groups is not None, "tied synapses"),
+        (brain._episodic is not None, "an episodic memory"),
+    ):
+        if present:
+            raise ValueError(f"grow(association=n) takes no brain with {what} in this version")
+    inputs, actions, composed = _composed_again(brain, rates=False)
+    modules = composed["modules"]
+    width = int(modules[-1])
+    composed["modules"] = (*modules[:-1], width + int(added))
+    if brain._senses is not None and brain._senses.get("declared"):
+        inputs = None  # the named senses in their order, as they were declared
+        composed["senses"] = {
+            name: {field: stop - start for field, (start, stop) in span.items()}
+            if isinstance(span, Mapping) else span[1] - span[0]
+            for name, span in brain._senses["named"].items()
+        }
+    template = type(brain).compose(inputs, actions, backend="cpu", **composed)
+    gains = None
+    if brain.hearing is not None:
+        gains = {
+            "gains": brain.hearing.gains(), "count": brain.hearing.count,
+            "second": {r["name"]: float(s) for r, s in zip(brain.hearing.routes,
+                                                           brain.hearing.second, strict=True)},
+        }
+    graph = brain.brain
+    device = None if graph._torch is None else str(graph._torch.device)
+    with tempfile.TemporaryDirectory(prefix="cadence-grow-") as folder:
+        root = Path(folder)
+        _saved_afresh(brain, root / "trained.npz")
+        template.save(root / "template.npz", compressed=False)
+        del template
+        with (
+            np.load(root / "trained.npz", allow_pickle=False) as old,
+            np.load(root / "template.npz", allow_pickle=False) as new,
+        ):
+            data = _grown_checkpoint(
+                {name: old[name] for name in old.files},
+                {name: new[name] for name in new.files},
+                (actions, actions),
+                widths=(width, width + int(added)),
+            )
+        _write(data, root / "grown.npz", compressed=False)
+        result = type(brain).load(
+            root / "grown.npz", backend=graph.backend, device=device, precision=graph.precision
+        )
+        if gains is not None:
+            result._take_gains(gains)
+        return result
+
+
+def _carried_rates(
+    old: Mapping[str, np.ndarray], meta: Mapping[str, Any], n: int, pre: np.ndarray,
+    post: np.ndarray, at: np.ndarray, kept: np.ndarray,
+) -> np.ndarray:
+    """Each synapse's step in a widened brain: a trained synapse keeps its own, a new one takes
+    the largest of the trained synapses between the same two regions."""
+    if not old["synapse_rate"].size:
+        return np.zeros(0)
+    region = np.zeros(n, dtype=np.int64)
+    names = [name for name in meta["populations"] if "/" not in name]
+    for number, name in enumerate(names):
+        region[np.asarray(meta["populations"][name], dtype=np.int64)] = number
+    pair = region[pre] * len(names) + region[post]
+    largest = np.full(len(names) ** 2, -np.inf)
+    np.maximum.at(largest, pair[at], old["synapse_rate"])
+    rate = np.empty(len(pre))
+    rate[at] = old["synapse_rate"]
+    rate[~kept] = largest[pair[~kept]]
+    return np.where(np.isfinite(rate), rate, 1.0)
+
+
+def _widened_array(value: np.ndarray, target: np.ndarray, widths: tuple[int, int]) -> np.ndarray:
+    """A memory's array in a widened brain: the trained one, whatever number of records it holds;
+    an axis over the association's neurons is extended with zeros."""
+    grows = value.ndim == target.ndim and any(
+        pair == widths for pair in zip(value.shape, target.shape, strict=True)
+    )
+    if not grows:
+        return value
+    if value.size == 0:  # an empty array of streams: nothing to carry
+        return target
+    out = np.zeros([widths[1] if (have, want) == widths else have
+                    for have, want in zip(value.shape, target.shape, strict=True)], value.dtype)
+    out[tuple(slice(0, k) for k in value.shape)] = value
+    return out
+
+
 def _saved_afresh(brain: Brain, path: Path) -> None:
     """``brain``'s checkpoint as after ``reset()``, and ``brain`` as it was: its streams are taken
     aside and returned, as a replay does, so a brain of many streams is not read back from its file
@@ -10581,16 +10694,20 @@ def _grow_slots(brain: Brain, value: Any) -> tuple[int, ...]:
     return tuple(int(k) for k in sizes)
 
 
-def _composed_again(brain: Brain) -> tuple[Any, int, dict[str, Any]]:
+def _composed_again(
+    brain: Brain, *, rates: bool = True
+) -> tuple[Any, int, dict[str, Any]]:
     """The inputs, actions and settings with which ``Brain.compose`` lays out this brain again:
-    its recorded construction, its genes and its configurations."""
+    its recorded construction, its genes and its configurations. ``rates`` False takes a brain
+    whose synapses have rates of their own."""
     composition = brain._composition
     if composition is None:
         raise ValueError(
             "grow needs a brain that records its construction: a custom anatomy "
             "(compose(connectome=...)) records none, nor does a checkpoint saved without it"
         )
-    if (brain.learner.tie_groups is not None and not brain.tied) or _rated_by_hand(brain):
+    tied_by_hand = brain.learner.tie_groups is not None and not brain.tied
+    if tied_by_hand or (rates and _rated_by_hand(brain)):
         # a composed tie (``tied``) is laid out again with the brain; any other is not
         raise ValueError(
             "grow takes a composed brain without tied synapses or rates set by hand: set the "
@@ -10684,10 +10801,12 @@ def _grown_checkpoint(
     new: Mapping[str, np.ndarray],
     actions: tuple[int, int],
     returns: np.ndarray | None = None,
+    widths: tuple[int, int] | None = None,
 ) -> dict[str, np.ndarray]:
     """The checkpoint of the grown brain: the template's layout ``new`` carrying the trained
     brain ``old`` (both saved by ``Brain.save``) on every neuron and synapse it has; ``returns``
-    marks the template's held returns."""
+    marks the template's held returns, ``widths`` the association's before and after
+    (``_widen``)."""
     import json
 
     from .receipts import canonical_json
@@ -10705,11 +10824,16 @@ def _grown_checkpoint(
         raise RuntimeError("grow could not lay this brain out again: a trained synapse is missing")
     kept = np.zeros(len(key), dtype=bool)
     kept[at] = True
-    if old["synapse_rate"].size and not np.array_equal(
+    if widths is None and old["synapse_rate"].size and not np.array_equal(
         new["synapse_rate"][at], old["synapse_rate"]
     ):
         raise RuntimeError("grow could not lay this brain out again: a synapse's rate moved")
     data = dict(new)
+    if widths is not None:
+        data["synapse_rate"] = _carried_rates(
+            old, meta_new, n, np.asarray(new["pre"], dtype=np.int64),
+            np.asarray(new["post"], dtype=np.int64), at, kept,
+        )
     for name in _GROW_SYNAPSE:
         values = np.array(new[name])
         values[at] = old[name]
@@ -10828,6 +10952,9 @@ def _grown_checkpoint(
             elif name == "surprise/places":
                 data[name] = value
             continue
+        if widths is not None and name not in new:
+            data[name] = value  # records, which a newborn memory has none of
+            continue
         if name not in new:
             raise RuntimeError(f"grow could not lay this brain out again: {name} is missing")
         if name == "actor/w_critic":  # each weight on the neuron it reads; a new neuron's is zero
@@ -10844,7 +10971,8 @@ def _grown_checkpoint(
             ):
                 raise RuntimeError(f"grow could not lay this brain out again: {name} moved")
             continue
-        data[name] = _grown_array(name, value, target, actions)
+        data[name] = (_grown_array(name, value, target, actions) if widths is None
+                      else _widened_array(value, target, widths))
     return data
 
 

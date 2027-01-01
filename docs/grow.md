@@ -5,6 +5,8 @@ brains they read unchanged.
 
 - `brain.grow(...)` adds new, empty parts to a trained brain: a recall memory, more read heads,
   a heard history, an efference copy, new output slots.
+- `brain.grow(association=n)` gives the region it thinks in `n` more neurons, in a brain with a held
+  message and long-term or bound records too ([a wider association](#a-wider-association)).
 - `brain.graft(donor, ...)` puts trained regions of another brain into this one: a trained
   visual system into a larger brain, or a whole brain (a measured connectome, say) as one region
   of a larger anatomy.
@@ -14,8 +16,8 @@ therefore settles to the states the trained brain settles to and makes the same 
 a graft settles at first on what it reads from its own regions. Learning then gives the joining
 synapses weight.
 
-Neither operation takes a brain with a held message (including long-term records),
-bound records or learned fields. For those brains, choose the parts at construction.
+But for `grow(association=n)`, neither operation takes a brain with a held message (including
+long-term records), bound records or learned fields. For those brains, choose the parts at construction.
 
 ## Grow a trained brain
 
@@ -55,6 +57,35 @@ masks, the memories' records and settings, the actor and critic, the arousal and
 generators. `grown.describe()` differs from `brain.describe()` in the new parts alone. With
 [`carried_gain`](memory.md#how-strongly-a-carried-region-is-heard) it keeps its gains by
 route, the read's over the heads it adds, and a route the growth adds starts at 1.
+
+### A wider association
+
+`grow(association=n)`, in a call of its own, adds `n` neurons to the association region and to the
+working trace that copies it. The new neurons hear what the region hears. What they tell the motor,
+and what their trace tells the neurons the brain had, starts at zero, so the brain gives the same
+answers, within rounding and the settle's tolerance. Lessons then give them weight.
+
+```python
+import numpy as np
+from cadence import Brain
+
+rng = np.random.default_rng(0)
+brain = Brain.compose(inputs=6, actions=4, modules=(32,), seed=0)
+for _ in range(20):
+    brain.step(rng.random((1, 6)), teacher=rng.integers(0, 4, size=1))
+wider = brain.grow(association=16)
+
+brain.reset()
+x = rng.random((1, 6))
+assert np.array_equal(wider.act(x, greedy=True), brain.act(x, greedy=True))
+```
+
+Records, learned gains, frozen synapses (`learner.plastic_synapses`) and per-synapse rates
+(`learner.synapse_rate`) come along; a new synapse steps at the largest rate of its projection. To keep
+what the brain knows steadier through what comes next, lower the rates of its older synapses on the grown
+brain. Every settle costs more with the width. Whether old abilities last better with new neurons
+than without is not measured. Refused: observers, an apical compartment, a learned code, learned fields,
+tied synapses and an episodic memory.
 
 ## Graft trained regions into a larger brain
 

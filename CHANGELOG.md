@@ -22,6 +22,11 @@
   brain can learn to answer whether a statement agrees with what it remembers. Unset, every brain is
   as it was ([long-term records](docs/memory.md#long-term-records)).
 
+- **A wider association for a living brain** (`brain.grow(association=n)`). It adds neurons to the
+  region a brain thinks in, also where the brain has a held message, long-term records or bound
+  records, and carries records, frozen synapses and rates set by hand. What the new neurons say starts
+  at zero, so the brain answers as before ([a wider association](docs/grow.md#a-wider-association)).
+
 ### Documentation
 
 - **A moment of `live` that learns is `learn` and a sampled `act`** (#448). `live`'s docstring and
