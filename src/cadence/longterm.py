@@ -407,17 +407,23 @@ class LongTermMemory:
         """The slots the fine stage reads for ``key`` and their keys: every held slot without a
         coarse stage, else the ``candidates`` slots its address drives most. A forgotten record
         (``forget``) is read by none."""
+        slots = self._reached(key, units)
+        # slots ascend where there is no coarse stage: as many as are held are all of them
+        whole = len(slots) == self.count and (not self.coarse or self.count <= self.candidates)
+        return slots, self.keys[: self.count] if whole else self.keys[slots]
+
+    def _reached(self, key: np.ndarray, units: np.ndarray | None = None) -> np.ndarray:
+        """The slots of ``_candidates``, without a copy of their keys."""
         if not self.coarse or self.count <= self.candidates:
             if self.forget:
-                held = np.flatnonzero(~self.gone[: self.count])
-                return held, self.keys[held]
-            return np.arange(self.count), self.keys[: self.count]
+                return np.flatnonzero(~self.gone[: self.count])
+            return np.arange(self.count)
         if units is None:
             units = self.address(key)
         chosen = self._named(units) if self.pairs else self._driven(units)
         if self.forget:
             chosen = chosen[~self.gone[chosen]]
-        return chosen, self.keys[chosen]
+        return chosen
 
     def _driven(self, units: np.ndarray) -> np.ndarray:
         """The ``candidates`` slots the active ``units`` drive most."""

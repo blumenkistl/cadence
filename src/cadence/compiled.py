@@ -436,7 +436,7 @@ def bound_recall(records: Any, code: np.ndarray) -> dict[str, np.ndarray]:
     if not store.count or not np.any(code):
         return {}
     code = np.ascontiguousarray(code, dtype=np.float64)
-    slots = np.asarray(store._candidates(code)[0], dtype=np.int64)
+    slots = np.asarray(store._reached(code), dtype=np.int64)
     if not len(slots):
         return {}
     table = records.__dict__.get("_kernel_fields")

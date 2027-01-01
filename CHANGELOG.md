@@ -27,6 +27,11 @@
   records, and carries records, frozen synapses and rates set by hand. What the new neurons say starts
   at zero, so the brain answers as before ([a wider association](docs/grow.md#a-wider-association)).
 
+### Changed
+
+- **Reading bound records copies no keys.** The compiled read gets the slots alone; it used to be given
+  a copy of every held record's key, which it did not use. Results are the same bits.
+
 ### Documentation
 
 - **A moment of `live` that learns is `learn` and a sampled `act`** (#448). `live`'s docstring and
