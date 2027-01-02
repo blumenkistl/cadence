@@ -1096,6 +1096,12 @@ class Learner:
                 found = _moment.contrast(self.brain.layout, s_plus, s_minus, span)
                 if found is not None:
                     return found
+            if (len(s_plus) == 1 and s_plus.dtype == s_minus.dtype == np.float64
+                    and _compiled_passes()):
+                from .fused import lone_contrast
+
+                lone = lone_contrast(s_plus[0], s_minus[0], w.pre, w.post, span)
+                return lone, (s_plus - s_minus).mean(axis=0) / span
             gram = block_contrast(self.brain.layout, s_plus, s_minus, len(s_plus) * span)
             return gram, (s_plus - s_minus).mean(axis=0) / span
         if not self.brain._blocked:
@@ -1204,9 +1210,8 @@ class Learner:
             or not np.isfinite(delta_bias).all()
         ):
             raise ValueError("steps must be finite vectors, one per synapse and one per neuron")
-        if (all_trainable and self.synapse_rate is None and not len(self._members)
-                and free is None and len(delta_scale) and self.brain._torch is None
-                and _compiled_passes()):
+        if (not len(self._members) and free is None and len(delta_scale)
+                and self.brain._torch is None and _compiled_passes()):
             return self._compiled_apply(delta_scale, delta_bias, usual)  # writes into neither
         delta_scale = np.array(delta_scale, dtype=float)  # this update's own copy
         if not all_trainable:
@@ -1408,9 +1413,9 @@ class Learner:
     def _compiled_apply(
         self, delta_scale: np.ndarray, delta_bias: np.ndarray, usual: np.ndarray | None = None
     ) -> dict[str, float]:
-        """``apply`` for an all-plastic learner without per-synapse rates or tied groups: the
-        pair tying, the bound and the effective weights in one compiled pass (``fused.tied_step``,
-        the same bits), which the brain takes as they are."""
+        """``apply`` for a learner without tied groups: the synapses' own rates, the frozen ones,
+        the pair tying, the bound and the effective weights in one compiled pass
+        (``fused.tied_step``, the same bits), which the brain takes as they are."""
         from .fused import tied_step
 
         partner = self.__dict__.get("_partner")
@@ -1422,13 +1427,14 @@ class Learner:
         prior = self.brain.efficacy
         delta_scale, scale, weights, finite = tied_step(
             delta_scale, partner[1], prior, self.brain._gain_pre, self.config.scale_cap,
+            self.synapse_rate,
+            None if bool(np.all(self.plastic_synapses)) else self.plastic_synapses,
         )
         if not finite[0]:
             raise ValueError("scaled and tied steps must remain finite")
-        assert self.plastic_neurons is not None
         if usual is not None:
             delta_bias = delta_bias - self._drive_gained(scale - prior, usual)
-        delta_bias = np.where(self.plastic_neurons, delta_bias, 0.0)
+        delta_bias = np.where(self._stepping_neurons(), delta_bias, 0.0)
         self.brain = self.brain._with_update(
             scale, weights, self.brain.bias + delta_bias, finite[1:]
         )
@@ -1931,10 +1937,10 @@ class Learner:
             self._hold_moments(before)
             if not all(np.isfinite(getattr(self, name)).all() for name in _MOMENTS):
                 raise ValueError("optimizer moments must remain finite")
-            report = (
-                self._apply(share * delta_scale, share * delta_bias, free)
-                if cfg.drive_budget else self.apply(share * delta_scale, share * delta_bias)
-            )
+            if share != 1.0:
+                delta_scale, delta_bias = share * delta_scale, share * delta_bias
+            report = (self._apply(delta_scale, delta_bias, free) if cfg.drive_budget
+                      else self.apply(delta_scale, delta_bias))
             self.contrast_updates += 1
             return report
         if cfg.momentum > 0:  # local: a synapse accumulates only its own contrast

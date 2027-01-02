@@ -4210,7 +4210,7 @@ class Brain:
             weights = np.zeros(shape)
             np.add.at(weights, (m, j), self.brain.weights[synapses])
         else:  # one synapse per entry: the sum with zero that np.add.at would make, in one pass
-            weights = _route_matrix(self.brain, synapses, m * shape[1] + j, shape)
+            weights = _route_matrix(self.brain, synapses, m, j, shape)
             weights += 0.0
         out[:, readers] += (unit - s) @ weights.T
         return out

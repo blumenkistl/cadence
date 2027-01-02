@@ -136,19 +136,19 @@ def _compiled_terms() -> bool:
 
 
 def _route_matrix(
-    graph: Any, synapses: np.ndarray, places: np.ndarray, shape: tuple[int, int]
+    graph: Any, synapses: np.ndarray, rows: np.ndarray, cols: np.ndarray, shape: tuple[int, int]
 ) -> np.ndarray:
     """The effective weights of a route's ``synapses`` as a matrix of ``shape``, each at its entry
-    of ``places`` (raveled), one synapse per entry; the one pass of ``cadence.fused`` where it is
+    of ``rows`` and ``cols``, one synapse per entry; the one pass of ``cadence.fused`` where it is
     in use (the same bits either way)."""
     weights = graph._weights
     if _compiled_terms():
-        from .fused import gather, scatter
+        from .fused import route
 
-        return scatter(shape[0] * shape[1], places, gather(weights, synapses)).reshape(shape)
-    out = np.zeros(shape[0] * shape[1])
-    out[places] = weights[synapses]
-    return out.reshape(shape)
+        return route(weights, synapses, rows, cols, shape)
+    out = np.zeros(shape)
+    out[rows, cols] = weights[synapses]
+    return out
 
 
 def columns(index: np.ndarray) -> slice | np.ndarray:
@@ -1208,8 +1208,6 @@ class Hearing:
             "name": name, "memory": memory, "slot": slot, "start": start, "stop": stop,
             "width": len(neurons), "synapses": synapses, "bound": float(bound),
             "rows": local_source[pre[synapses]], "cols": local_cortex[post[synapses]],
-            "places": local_source[pre[synapses]] * len(self.association)
-            + local_cortex[post[synapses]],
         })
         self.second = np.zeros(len(self.routes))
 
@@ -1291,7 +1289,7 @@ class Hearing:
                     w[route["rows"], route["cols"]] = graph._weights[route["synapses"]]
                 else:
                     w = _route_matrix(
-                        graph, route["synapses"], route["places"],
+                        graph, route["synapses"], route["rows"], route["cols"],
                         (route["width"], len(self.association)),
                     )
                 back = movement @ w.T
@@ -3784,7 +3782,7 @@ class Recall:
             w = np.zeros((width, receivers))
             np.add.at(w, (rows, cols), graph._weights[synapses])
         else:  # one synapse per entry: the sum with zero that np.add.at would make, in one pass
-            w = _route_matrix(graph, synapses, rows * receivers + cols, (width, receivers))
+            w = _route_matrix(graph, synapses, rows, cols, (width, receivers))
             w += 0.0
         return np.asarray(movement @ w.T)
 

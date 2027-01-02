@@ -2733,6 +2733,75 @@ if njit is not None:
 
     _tied, _tied_parallel = _rows_builds(_tied_entries)
 
+    def _rated_entries(
+        delta: np.ndarray,
+        rate: np.ndarray,
+        plastic: np.ndarray,
+        partner: np.ndarray,
+        efficacy: np.ndarray,
+        gain_pre: np.ndarray,
+        cap: float,
+        out_delta: np.ndarray,
+        out_scale: np.ndarray,
+        out_weight: np.ndarray,
+    ) -> tuple[int, int, int]:
+        """``_tied_entries`` where each synapse steps at its own ``rate`` and only the ``plastic``
+        ones move; an empty ``rate`` or ``plastic`` is one everywhere."""
+        bad_delta = 0
+        bad_scale = 0
+        bad_weight = 0
+        big = 1.7976931348623157e308
+        rated = rate.shape[0] > 0
+        masked = plastic.shape[0] > 0
+        for e in prange(delta.shape[0]):
+            moves = plastic[e] if masked else True
+            d = 0.0
+            if moves:
+                d = delta[e] * rate[e] if rated else delta[e]
+                k = partner[e]
+                if k >= 0:
+                    other = 0.0
+                    if not masked or plastic[k]:
+                        other = delta[k] * rate[k] if rated else delta[k]
+                    d = 0.5 * (d + other)
+            out_delta[e] = d
+            s = efficacy[e] + d
+            if moves:
+                s = min(max(s, -cap), cap)
+            out_scale[e] = s
+            w = gain_pre[e] * s
+            out_weight[e] = w
+            if not (d <= big and d >= -big):
+                bad_delta += 1
+            if not (s <= big and s >= -big):
+                bad_scale += 1
+            if not (w <= big and w >= -big):
+                bad_weight += 1
+        return bad_delta, bad_scale, bad_weight
+
+    _rated, _rated_parallel = _rows_builds(_rated_entries)
+
+    def _lone_entries(
+        plus: np.ndarray, minus: np.ndarray, pre: np.ndarray, post: np.ndarray,
+        divisor: float, out: np.ndarray,
+    ) -> None:
+        for e in prange(pre.shape[0]):
+            a, b = pre[e], post[e]
+            out[e] = (
+                plus[a] * (plus[b] - minus[b]) + (plus[a] - minus[a]) * minus[b]
+            ) / divisor
+
+    _lone, _lone_parallel = _rows_builds(_lone_entries)
+
+    def _route_entries(
+        weights: np.ndarray, synapses: np.ndarray, rows: np.ndarray, cols: np.ndarray,
+        out: np.ndarray,
+    ) -> None:
+        for e in prange(synapses.shape[0]):
+            out[rows[e], cols[e]] = weights[synapses[e]]
+
+    _route, _route_parallel = _rows_builds(_route_entries)
+
 
 if njit is not None:
 
@@ -2892,19 +2961,58 @@ def optimizer_step(
     return new_velocity, new_second, step
 
 
+def route(
+    weights: np.ndarray, synapses: np.ndarray, rows: np.ndarray, cols: np.ndarray,
+    shape: tuple[int, int],
+) -> np.ndarray:
+    """``out = zeros(shape); out[rows, cols] = weights[synapses]`` for distinct entries, in one
+    compiled pass."""
+    assert available()
+    out = np.zeros(shape)
+    (_route_parallel if _elements_in_parallel(len(synapses)) else _route)(
+        np.ascontiguousarray(weights, dtype=float), synapses, rows, cols, out)
+    return out
+
+
+def lone_contrast(
+    plus: np.ndarray, minus: np.ndarray, pre: np.ndarray, post: np.ndarray, divisor: float
+) -> np.ndarray:
+    """``blocks.block_contrast`` of phases of one row each, synapse by synapse in their own order:
+    with one row no product is a sum, so the value is the same without the array of blocks."""
+    assert available()
+    out = np.empty(len(pre))
+    (_lone_parallel if _elements_in_parallel(len(pre)) else _lone)(
+        np.ascontiguousarray(plus, dtype=float), np.ascontiguousarray(minus, dtype=float),
+        pre, post, float(divisor), out,
+    )
+    return out
+
+
 def tied_step(
     delta: np.ndarray, partner: np.ndarray, efficacy: np.ndarray, gain_pre: np.ndarray,
-    cap: float,
+    cap: float, rate: np.ndarray | None = None, plastic: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, tuple[bool, bool, bool]]:
-    """``Learner.apply``'s per-synapse arithmetic for an all-plastic learner without per-synapse
-    rates or groups, to the bit: each tied pair moves by the mean of its two steps (``partner``,
-    -1 for an untied synapse), the new efficacy is bounded by ``cap``, and the effective weight
+    """``Learner.apply``'s per-synapse arithmetic for a learner without groups, to the bit: each
+    step is scaled by the synapse's ``rate``, one that is not ``plastic`` does not move (None: one
+    everywhere), each tied pair moves by the mean of its two steps (``partner``, -1 for an untied
+    synapse), a plastic synapse's new efficacy is bounded by ``cap``, and the effective weight
     is ``gain_pre`` times it (the product ``Brain`` takes). Returns ``(step, efficacy, weights,
     finite)``, ``finite`` saying whether every step, every efficacy and every weight is finite,
     as ``np.isfinite(...).all()`` would."""
     assert available()
     count = len(delta)
     out_delta, out_scale, out_weight = np.empty(count), np.empty(count), np.empty(count)
+    if rate is not None or plastic is not None:
+        bad = (_rated_parallel if _elements_in_parallel(count) else _rated)(
+            np.ascontiguousarray(delta, dtype=float),
+            np.empty(0) if rate is None else np.ascontiguousarray(rate, dtype=float),
+            np.empty(0, dtype=bool) if plastic is None
+            else np.ascontiguousarray(plastic, dtype=bool),
+            partner, np.ascontiguousarray(efficacy, dtype=float),
+            np.ascontiguousarray(gain_pre, dtype=float), float(cap),
+            out_delta, out_scale, out_weight,
+        )
+        return out_delta, out_scale, out_weight, (bad[0] == 0, bad[1] == 0, bad[2] == 0)
     bad = (_tied_parallel if _elements_in_parallel(count) else _tied)(
         np.ascontiguousarray(delta, dtype=float), partner,
         np.ascontiguousarray(efficacy, dtype=float), np.ascontiguousarray(gain_pre, dtype=float),

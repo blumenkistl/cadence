@@ -29,6 +29,9 @@
 
 ### Changed
 
+- **A lesson's update is compiled for a learner with per-synapse rates or frozen synapses** too, and a
+  lesson of one row reads its contrast synapse by synapse, without the array of blocks. Results are
+  the same bits.
 - **Reading bound records copies no keys.** The compiled read gets the slots alone; it used to be given
   a copy of every held record's key, which it did not use. Results are the same bits.
 
